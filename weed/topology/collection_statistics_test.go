@@ -204,12 +204,12 @@ func TestCollectionStatisticsTakesTheLargestEcFileCount(t *testing.T) {
 	if stats.VolumeCount != 1 {
 		t.Errorf("volume count %d, want one volume however many holders report shards", stats.VolumeCount)
 	}
-	// 14 shards of 1 byte each; only the 10 data shards count as logical.
+	// Each shard is one byte. Logical size counts only data shards.
 	if stats.PhysicalSize != 14 {
 		t.Errorf("physical size %d, want every shard counted (14)", stats.PhysicalSize)
 	}
-	if stats.Size != 10 {
-		t.Errorf("size %d, want the data shards only (10)", stats.Size)
+	if want := uint64(erasure_coding.DataShardsCount); stats.Size != want {
+		t.Errorf("size %d, want the data shards only (%d)", stats.Size, want)
 	}
 }
 
@@ -240,8 +240,8 @@ func TestCollectionStatisticsCountsRegularAndEcTogether(t *testing.T) {
 	if stats.DeleteCount != 3 {
 		t.Errorf("delete count %d, want 1 regular plus 2 ec", stats.DeleteCount)
 	}
-	if stats.Size != 510 {
-		t.Errorf("size %d, want 500 regular plus 10 data shards", stats.Size)
+	if want := uint64(500 + erasure_coding.DataShardsCount); stats.Size != want {
+		t.Errorf("size %d, want regular plus data shards (%d)", stats.Size, want)
 	}
 	if stats.PhysicalSize != 514 {
 		t.Errorf("physical size %d, want 500 regular plus all 14 shards", stats.PhysicalSize)

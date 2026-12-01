@@ -95,16 +95,17 @@ func TestCollectionVolumeStatsWithEcVolumes(t *testing.T) {
 	// 100..700 on dn1, plus a second copy of shard 0 and 800..1400 on dn2
 	c1Stats := topo.CollectionVolumeStats("c1")
 	assert(t, "c1 ec used size", int(c1Stats.UsedSize), 2800+7800)
-	// data shards 0..9 once each, so the second copy of shard 0 and the
-	// parity shards 10..13 are left out
-	assert(t, "c1 ec logical used size", int(c1Stats.LogicalUsedSize), 5500)
+	// Count each data shard once and omit parity.
+	const dataShards = erasure_coding.DataShardsCount
+	const dataSizeUnits = dataShards * (dataShards + 1) / 2
+	assert(t, "c1 ec logical used size", int(c1Stats.LogicalUsedSize), dataSizeUnits*100)
 	// the shared journal counts once, not once per holder: 50 - 5
 	assert(t, "c1 ec file count", int(c1Stats.FileCount), 45)
 
 	// volume 20 adds all 14 shards, each sized (id+1)*10
 	allStats := topo.CollectionVolumeStats("")
 	assert(t, "all collections ec used size", int(allStats.UsedSize), 10600+1050)
-	assert(t, "all collections ec logical used size", int(allStats.LogicalUsedSize), 5500+550)
+	assert(t, "all collections ec logical used size", int(allStats.LogicalUsedSize), dataSizeUnits*(100+10))
 	assert(t, "all collections ec file count", int(allStats.FileCount), 45+7)
 
 	if _, found := topo.FindCollection("c1"); found {
