@@ -157,14 +157,14 @@ func (ecNode *EcNode) addEcVolumeAndShardsForTest(vid uint32, collection string,
 }
 
 // TestCommandEcBalanceEvenDataAndParityDistribution verifies that after balancing:
-// 1. Data shards (0-9) are evenly distributed across racks (max 2 per rack for 6 racks)
-// 2. Parity shards (10-13) are evenly distributed across racks (max 1 per rack for 6 racks)
+// 1. Data shards are evenly distributed across racks
+// 2. Parity shards are evenly distributed across racks
 func TestCommandEcBalanceEvenDataAndParityDistribution(t *testing.T) {
-	// Setup: All 14 shards start on rack1 (simulating fresh EC encode)
+	// Setup: All shards start on rack1 (simulating fresh EC encode)
 	ecb := &ecBalancer{
 		ecNodes: []*EcNode{
 			// All shards initially on rack1/dn1
-			newEcNode("dc1", "rack1", "dn1", 100).addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}),
+			newEcNode("dc1", "rack1", "dn1", 100).addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()),
 			// Empty nodes on other racks
 			newEcNode("dc1", "rack2", "dn2", 100),
 			newEcNode("dc1", "rack3", "dn3", 100),
@@ -181,17 +181,14 @@ func TestCommandEcBalanceEvenDataAndParityDistribution(t *testing.T) {
 	// After balancing (dry-run), verify the PLANNED distribution by checking what moves were proposed
 	// The ecb.ecNodes state is updated during dry-run to track planned moves
 	vid := needle.VolumeId(1)
-	dataShardCount := erasure_coding.DataShardsCount     // 10
-	parityShardCount := erasure_coding.ParityShardsCount // 4
+	dataShardCount := erasure_coding.DataShardsCount
+	parityShardCount := erasure_coding.ParityShardsCount
 
 	// Count data and parity shards per rack based on current (updated) state
 	dataPerRack, parityPerRack := countDataAndParityShardsPerRack(ecb.ecNodes, vid, dataShardCount)
 
-	// With 6 racks:
-	// - Data shards (10): max 2 per rack (ceil(10/6) = 2)
-	// - Parity shards (4): max 1 per rack (ceil(4/6) = 1)
-	maxDataPerRack := CeilDivide(dataShardCount, 6)     // 2
-	maxParityPerRack := CeilDivide(parityShardCount, 6) // 1
+	maxDataPerRack := CeilDivide(dataShardCount, 6)
+	maxParityPerRack := CeilDivide(parityShardCount, 6)
 
 	// Verify no rack has more than max data shards
 	for rackId, count := range dataPerRack {
@@ -223,9 +220,9 @@ func TestCommandEcBalanceEvenDataAndParityDistribution(t *testing.T) {
 		t.Errorf("total parity shards = %d, expected %d", totalParity, parityShardCount)
 	}
 
-	// Verify data shards are spread across at least 5 racks (10 shards / 2 max per rack)
+	// Verify data shards are spread across enough racks to satisfy the per-rack cap
 	racksWithData := len(dataPerRack)
-	minRacksForData := dataShardCount / maxDataPerRack // At least 5 racks needed for 10 data shards
+	minRacksForData := dataShardCount / maxDataPerRack
 	if racksWithData < minRacksForData {
 		t.Errorf("data shards spread across only %d racks, expected at least %d", racksWithData, minRacksForData)
 	}
@@ -263,13 +260,13 @@ func countDataAndParityShardsPerRack(ecNodes []*EcNode, vid needle.VolumeId, dat
 // TestCommandEcBalanceMultipleVolumesEvenDistribution tests that multiple volumes
 // each get their data and parity shards evenly distributed
 func TestCommandEcBalanceMultipleVolumesEvenDistribution(t *testing.T) {
-	// Setup: Two volumes, each with all 14 shards on different starting racks
+	// Setup: Two volumes, each with all shards on different starting racks
 	ecb := &ecBalancer{
 		ecNodes: []*EcNode{
 			// Volume 1: all shards on rack1
-			newEcNode("dc1", "rack1", "dn1", 100).addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}),
+			newEcNode("dc1", "rack1", "dn1", 100).addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()),
 			// Volume 2: all shards on rack2
-			newEcNode("dc1", "rack2", "dn2", 100).addEcVolumeAndShardsForTest(2, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}),
+			newEcNode("dc1", "rack2", "dn2", 100).addEcVolumeAndShardsForTest(2, "c1", erasure_coding.AllShardIds()),
 			// Empty nodes on other racks
 			newEcNode("dc1", "rack3", "dn3", 100),
 			newEcNode("dc1", "rack4", "dn4", 100),

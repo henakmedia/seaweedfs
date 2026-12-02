@@ -25,6 +25,14 @@ func buildPlaceTopo(racks, nodesPerRack, perDiskFree int) *Topology {
 	return topo
 }
 
+func test104Shards() []int {
+	shards := make([]int, 14)
+	for id := range shards {
+		shards[id] = id
+	}
+	return shards
+}
+
 func allShards() []int {
 	out := make([]int, erasure_coding.TotalShardsCount)
 	for i := range out {
@@ -185,17 +193,17 @@ func TestPlaceDurabilityFirstRelaxesRP(t *testing.T) {
 	rp := &super_block.ReplicaPlacement{DiffRackCount: 3} // <=3 shards per rack
 	topo := buildPlaceTopo(2, 8, 50)                      // 2 racks: 2*3=6 < 14 under RP
 
-	if _, err := topo.Place(1, "c1", allShards(), Constraints{ReplicaPlacement: rp}, PlaceStrict); err == nil {
+	if _, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), ReplicaPlacement: rp}, PlaceStrict); err == nil {
 		t.Fatal("strict Place should fail when RP rack limit cannot fit all shards")
 	}
 
 	topo = buildPlaceTopo(2, 8, 50)
-	res, err := topo.Place(1, "c1", allShards(), Constraints{ReplicaPlacement: rp}, PlaceDurabilityFirst)
+	res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), ReplicaPlacement: rp}, PlaceDurabilityFirst)
 	if err != nil {
 		t.Fatalf("durability-first Place: %v", err)
 	}
-	if len(res.Destinations) != erasure_coding.TotalShardsCount {
-		t.Fatalf("placed %d shards, want %d", len(res.Destinations), erasure_coding.TotalShardsCount)
+	if len(res.Destinations) != 14 {
+		t.Fatalf("placed %d shards, want %d", len(res.Destinations), 14)
 	}
 	relaxedRP := false
 	for _, r := range res.Relaxed {
@@ -218,19 +226,19 @@ func TestPlaceSameRackCountIsDirectPerNodeCap(t *testing.T) {
 	// cannot satisfy the per-node cap and must fail. Under the old digit+1 reading
 	// the cap would be 3/node => 15 slots and this would have wrongly succeeded.
 	topo := buildPlaceTopo(5, 1, 50)
-	if _, err := topo.Place(1, "c1", allShards(), Constraints{ReplicaPlacement: rp}, PlaceStrict); err == nil {
+	if _, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), ReplicaPlacement: rp}, PlaceStrict); err == nil {
 		t.Fatal("strict Place should fail: 5 nodes cannot hold 14 shards at <=2 per node")
 	}
 
 	// Durability-first relaxes the unsatisfiable per-node cap, still places every
 	// shard, and reports the relaxation so it isn't silently weakened.
 	topo = buildPlaceTopo(5, 1, 50)
-	res, err := topo.Place(1, "c1", allShards(), Constraints{ReplicaPlacement: rp}, PlaceDurabilityFirst)
+	res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), ReplicaPlacement: rp}, PlaceDurabilityFirst)
 	if err != nil {
 		t.Fatalf("durability-first Place: %v", err)
 	}
-	if len(res.Destinations) != erasure_coding.TotalShardsCount {
-		t.Fatalf("placed %d shards, want %d", len(res.Destinations), erasure_coding.TotalShardsCount)
+	if len(res.Destinations) != 14 {
+		t.Fatalf("placed %d shards, want %d", len(res.Destinations), 14)
 	}
 	relaxedRP := false
 	for _, r := range res.Relaxed {
@@ -320,7 +328,7 @@ func TestPlaceDurabilityCapRejectsSkewed(t *testing.T) {
 	// 14 shards, parity 4: node a is capped at 4, the others hold 1 each -> at most
 	// 4+4=8 placeable without exceeding parityShards on a disk, so Place must fail.
 	// (Without the per-disk cap, a would greedily absorb 10 shards and "succeed".)
-	if _, err := topo.Place(1, "c1", allShards(), Constraints{}, PlaceDurabilityFirst); err == nil {
+	if _, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4)}, PlaceDurabilityFirst); err == nil {
 		t.Fatal("expected Place to fail rather than pile >parityShards shards on one disk")
 	}
 }
@@ -396,12 +404,12 @@ func TestPlaceDiskTypePreferSpills(t *testing.T) {
 		n.AddDisk(1, "", 50, 0)   // roomy HDD
 	}
 
-	res, err := topo.Place(1, "c1", allShards(), Constraints{DiskType: "ssd", DiskTypePolicy: DiskTypePrefer}, PlaceDurabilityFirst)
+	res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), DiskType: "ssd", DiskTypePolicy: DiskTypePrefer}, PlaceDurabilityFirst)
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
-	if len(res.Destinations) != erasure_coding.TotalShardsCount {
-		t.Fatalf("placed %d, want %d", len(res.Destinations), erasure_coding.TotalShardsCount)
+	if len(res.Destinations) != 14 {
+		t.Fatalf("placed %d, want %d", len(res.Destinations), 14)
 	}
 	ssd, hdd := 0, 0
 	for _, d := range res.Destinations {
@@ -512,7 +520,7 @@ func TestPlaceRotatesExtraRackShardsAcrossVolumes(t *testing.T) {
 	const volumes = 8
 	gotFour := map[string]int{}
 	for v := 0; v < volumes; v++ {
-		res, err := topo.Place(uint32(v+1), "c1", allShards(), Constraints{}, PlaceStrict)
+		res, err := topo.Place(uint32(v+1), "c1", test104Shards(), Constraints{Ratio: ratio(10, 4)}, PlaceStrict)
 		if err != nil {
 			t.Fatalf("Place volume %d: %v", v+1, err)
 		}
@@ -745,12 +753,12 @@ func snapshotRackLive(topo *Topology) map[string]int {
 
 func place104Counts(t *testing.T, topo *Topology) (perDisk map[diskKey]int, perRack map[string]int) {
 	t.Helper()
-	res, err := topo.Place(1, "c1", allShards(), Constraints{}, PlaceStrict)
+	res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4)}, PlaceStrict)
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
-	if len(res.Destinations) != erasure_coding.TotalShardsCount {
-		t.Fatalf("placed %d shards, want %d", len(res.Destinations), erasure_coding.TotalShardsCount)
+	if len(res.Destinations) != 14 {
+		t.Fatalf("placed %d shards, want %d", len(res.Destinations), 14)
 	}
 	perDisk = map[diskKey]int{}
 	perRack = map[string]int{}
@@ -960,7 +968,7 @@ func TestAbsIntDiff(t *testing.T) {
 
 func placeFirstShardNode(t *testing.T, topo *Topology, m int) string {
 	t.Helper()
-	res, err := topo.Place(1, "c1", []int{0}, Constraints{FreeSlotsDeadband: m}, PlaceStrict)
+	res, err := topo.Place(1, "c1", []int{0}, Constraints{Ratio: ratio(10, 4), FreeSlotsDeadband: m}, PlaceStrict)
 	if err != nil {
 		t.Fatalf("Place M=%d: %v", m, err)
 	}
@@ -1019,7 +1027,7 @@ func TestFreeSlotsDeadbandStillHonorsLargeGap(t *testing.T) {
 }
 
 // TestFreeSlotsDeadbandScalesWithRatio: M=1 volume is 8 shard slots at 8+4
-// and 10 at default 10+4. Gap of 9 shards: 8+4 still follows freeSlots; 10+4
+// and 10 at 10+4. Gap of 9 shards: 8+4 still follows freeSlots; 10+4
 // ties and follows liveShards.
 func TestFreeSlotsDeadbandScalesWithRatio(t *testing.T) {
 	build := func() *Topology {
@@ -1045,7 +1053,7 @@ func TestFreeSlotsDeadbandScalesWithRatio(t *testing.T) {
 	if got := place(build(), func(string) (int, int) { return 8, 4 }); got != "b:8081" {
 		t.Fatalf("8+4 M=1 gap=9: got %s, want b (deadband 8, freeSlots)", got)
 	}
-	if got := place(build(), nil); got != "a:8080" {
+	if got := place(build(), ratio(10, 4)); got != "a:8080" {
 		t.Fatalf("10+4 M=1 gap=9: got %s, want a (deadband 10, liveShards)", got)
 	}
 }
@@ -1065,7 +1073,7 @@ func rackExtraTopo(thinFree, thinLive, fatFree, fatLive int) *Topology {
 
 func place104PerRack(t *testing.T, topo *Topology, m int) map[string]int {
 	t.Helper()
-	res, err := topo.Place(1, "c1", allShards(), Constraints{FreeSlotsDeadband: m}, PlaceStrict)
+	res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4), FreeSlotsDeadband: m}, PlaceStrict)
 	if err != nil {
 		t.Fatalf("Place M=%d: %v", m, err)
 	}
@@ -1128,7 +1136,7 @@ func TestRackDeadbandAnchorsOnMaxFree(t *testing.T) {
 			n := topo.AddNode(fmt.Sprintf("n%d:8080", i), "dc1", fmt.Sprintf("dc1:rack%d", i), frees[i])
 			n.AddDisk(0, "", frees[i], lives[i])
 		}
-		res, err := topo.Place(1, "c1", []int{0}, Constraints{FreeSlotsDeadband: 1}, PlaceStrict)
+		res, err := topo.Place(1, "c1", []int{0}, Constraints{Ratio: ratio(10, 4), FreeSlotsDeadband: 1}, PlaceStrict)
 		if err != nil {
 			t.Fatalf("Place: %v", err)
 		}

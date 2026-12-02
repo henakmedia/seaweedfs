@@ -61,3 +61,19 @@ func TestReplicaPlacementHasReplication(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveEcShardReplicaPlacementIgnoresClusterDefault(t *testing.T) {
+	if rp := ResolveEcShardReplicaPlacement(""); rp != nil {
+		t.Fatalf("empty explicit spec should be unconstrained, got %+v", rp)
+	}
+	if rp := ResolveEcShardReplicaPlacement("000"); rp != nil {
+		t.Fatalf("zero-replication spec should be unconstrained, got %+v", rp)
+	}
+	if rp := ResolveEcShardReplicaPlacement("010"); rp == nil || rp.DiffRackCount != 1 {
+		t.Fatalf("explicit 010 should apply DiffRackCount=1, got %+v", rp)
+	}
+	// Contrast: ResolveReplicaPlacement still inherits cluster default for non-EC callers.
+	if rp := ResolveReplicaPlacement("", "010"); rp == nil || rp.DiffRackCount != 1 {
+		t.Fatalf("ResolveReplicaPlacement should still inherit cluster default, got %+v", rp)
+	}
+}

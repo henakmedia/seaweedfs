@@ -380,16 +380,17 @@ func resolveECRatio(_ *types.ClusterInfo, _ string) (int, int) {
 	return normalizeECShardCounts(0, 0)
 }
 
-// resolveReplicaPlacement picks the EC shard replica placement constraint: an
-// explicit config value wins; otherwise it falls back to the master's default
-// replication (matching the shell ec.balance default). A missing, invalid, or
-// zero-replication value yields nil, meaning even spread / no constraint.
+// resolveReplicaPlacement picks the EC shard replica placement constraint from
+// explicit worker config only. Empty means one copy of each shard / even spread.
 func resolveReplicaPlacement(ecConfig *Config, clusterInfo *types.ClusterInfo) *super_block.ReplicaPlacement {
-	clusterDefault := ""
-	if clusterInfo != nil {
-		clusterDefault = clusterInfo.DefaultReplicaPlacement
+	// Explicit worker config only. Empty means one copy of each shard / even
+	// spread. Volume defaultReplication is not inherited — that setting is a
+	// replica count, not an EC packing constraint.
+	_ = clusterInfo
+	if ecConfig == nil {
+		return nil
 	}
-	return super_block.ResolveReplicaPlacement(ecConfig.ReplicaPlacement, clusterDefault)
+	return super_block.ResolveEcShardReplicaPlacement(ecConfig.ReplicaPlacement)
 }
 
 func normalizeECShardCounts(dataShards, parityShards int) (int, int) {

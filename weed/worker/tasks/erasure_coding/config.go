@@ -18,7 +18,7 @@ type Config struct {
 	CollectionFilter  string   `json:"collection_filter"`
 	MinSizeMB         int      `json:"min_size_mb"`
 	PreferredTags     []string `json:"preferred_tags"`
-	ReplicaPlacement  string   `json:"replica_placement"`   // e.g. "020"; empty falls back to the master default replication
+	ReplicaPlacement  string   `json:"replica_placement"`   // e.g. "020"; empty = one copy of each shard (does not inherit volume defaultReplication)
 	StrictPlacement   bool     `json:"strict_placement"`    // fail planning instead of relaxing placement constraints
 	FreeSlotsDeadband int      `json:"free_slots_deadband"` // Place volume-slot M; |ΔfreeSlots| ≤ M×dataShards is a tie, then liveShards; 0 = strict
 	// MaxShardTransfers is the global in-flight cap for EC shard copies.
@@ -172,7 +172,7 @@ func GetConfigSpec() base.ConfigSpec {
 				Required:     false,
 				DisplayName:  "Replica Placement",
 				Description:  "EC shard replica placement constraint (e.g. 020)",
-				HelpText:     "Leave empty to use the master default replication. When set, the 2nd/3rd digits cap EC shards per rack and per node (best-effort during encode: relaxed rather than failing if the cluster can't satisfy them, then enforced by rebalancing). The 1st (data-center) digit is ignored for EC placement",
+				HelpText:     "Leave empty for one copy of each shard (does not inherit volume defaultReplication). When set, the 2nd/3rd digits cap EC shards per rack and per node. The 1st (data-center) digit is ignored for EC placement",
 				Placeholder:  "020",
 				InputType:    "text",
 				CSSClasses:   "form-control",

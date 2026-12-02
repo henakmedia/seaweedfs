@@ -197,9 +197,9 @@ func TestPrepareDataToRecover_SelfSourceNotCopied(t *testing.T) {
 func TestPrepareDataToRecover_ApplyCopyFailureDoesNotCountAsRecoverable(t *testing.T) {
 	var log bytes.Buffer
 	rebuilder := newEcNode("dc1", "rack1", "127.0.0.1:1", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8})
+		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2})
 	remote := newEcNode("dc1", "rack1", "127.0.0.1:2", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{9})
+		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{3})
 	erb := &ecRebuilder{
 		env: &Env{
 			GrpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -210,22 +210,22 @@ func TestPrepareDataToRecover_ApplyCopyFailureDoesNotCountAsRecoverable(t *testi
 	}
 
 	locations := make(EcShardLocations, erasure_coding.MaxShardCount)
-	for i := 0; i < 9; i++ {
+	for i := 0; i < 3; i++ {
 		locations[i] = []*EcNode{rebuilder}
 	}
-	locations[9] = []*EcNode{remote}
+	locations[3] = []*EcNode{remote}
 
 	copied, local, err := erb.prepareDataToRecover(rebuilder, "c1", needle.VolumeId(1), locations, nil)
 	if err == nil {
-		t.Fatalf("copy failure must leave only 9 usable shards and fail recoverability gate; copied=%v local=%v log:\n%s", copied, local, log.String())
+		t.Fatalf("copy failure must leave only 3 usable shards and fail recoverability gate; copied=%v local=%v log:\n%s", copied, local, log.String())
 	}
-	if !strings.Contains(err.Error(), "9 shards are not enough") {
+	if !strings.Contains(err.Error(), "3 shards are not enough") {
 		t.Fatalf("expected recoverability error to count only successful/local shards, got %v; log:\n%s", err, log.String())
 	}
 	if len(copied) != 0 {
 		t.Fatalf("failed copy must not be recorded as copied/deletable, got %v", copied)
 	}
-	if !strings.Contains(log.String(), "failed to copy 1.9") {
+	if !strings.Contains(log.String(), "failed to copy 1.3") {
 		t.Fatalf("expected failed copy to be logged, got:\n%s", log.String())
 	}
 }

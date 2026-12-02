@@ -101,16 +101,33 @@ func (rp *ReplicaPlacement) GetCopyCount() int {
 	return rp.DiffDataCenterCount + rp.DiffRackCount + rp.SameRackCount + 1
 }
 
-// ResolveReplicaPlacement picks the EC shard replica placement constraint: an
-// explicit spec wins; otherwise the cluster default (typically the master's
-// configured default replication). A missing, invalid, or zero-replication value
-// yields nil, meaning even spread / no constraint. Shared by EC encode, repair,
-// and balance so the three resolve replica placement identically.
+// ResolveReplicaPlacement picks a replica placement: an explicit spec wins;
+// otherwise the cluster default (typically the master's configured default
+// replication). A missing, invalid, or zero-replication value yields nil.
+// Prefer ResolveEcShardReplicaPlacement for EC encode/balance — volume
+// defaultReplication must not become an EC shard packing constraint.
 func ResolveReplicaPlacement(explicitSpec, clusterDefault string) *ReplicaPlacement {
 	spec := explicitSpec
 	if spec == "" {
 		spec = clusterDefault
 	}
+	return parseOptionalReplicaPlacement(spec)
+}
+
+// ResolveEcShardReplicaPlacement picks the EC shard placement constraint from an
+// explicit operator spec only. An empty value means one logical copy of each
+// shard with best-effort even spread (nil constraint).
+//
+// It deliberately does NOT inherit the master's defaultReplication. That setting
+// describes how many volume replicas to keep (e.g. rack:1 → "010"), not how EC
+// shards may pack. Inheriting it made encode refuse to delete originals whenever
+// a single rack held more than DiffRackCount shards — stranding .dat next to
+// .ec* and roughly doubling disk use on full clusters.
+func ResolveEcShardReplicaPlacement(explicitSpec string) *ReplicaPlacement {
+	return parseOptionalReplicaPlacement(explicitSpec)
+}
+
+func parseOptionalReplicaPlacement(spec string) *ReplicaPlacement {
 	if spec == "" {
 		return nil
 	}

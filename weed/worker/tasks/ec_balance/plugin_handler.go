@@ -108,8 +108,8 @@ func (h *ECBalanceHandler) Descriptor() *plugin_pb.JobTypeDescriptor {
 						{
 							Name:        "shard_replica_placement",
 							Label:       "Shard Replica Placement",
-							Description: "EC shard replica placement constraint (e.g. 020); empty uses the master default replication (even spread only when that default is empty or zero). Mirrors the ec.balance -shardReplicaPlacement flag.",
-							Placeholder: "master default",
+							Description: "EC shard packing limit (e.g. 020); empty = one copy of each shard (does not inherit volume defaultReplication). Mirrors ec.balance -shardReplicaPlacement.",
+							Placeholder: "empty = one copy / even spread",
 							FieldType:   plugin_pb.ConfigFieldType_CONFIG_FIELD_TYPE_STRING,
 							Widget:      plugin_pb.ConfigWidget_CONFIG_WIDGET_TEXT,
 						},

@@ -1,7 +1,9 @@
 package erasure_coding_test
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
@@ -15,7 +17,11 @@ func TestShardsInfoDeleteParityShards(t *testing.T) {
 	}
 	si.DeleteParityShards(erasure_coding.DataShardsCount)
 
-	if got, want := si.String(), "0:123 B 1:123 B 2:123 B 3:123 B 4:123 B 5:123 B 6:123 B 7:123 B 8:123 B 9:123 B"; got != want {
+	var entries []string
+	for id := range erasure_coding.DataShardsCount {
+		entries = append(entries, fmt.Sprintf("%d:123 B", id))
+	}
+	if got, want := si.String(), strings.Join(entries, " "); got != want {
 		t.Errorf("expected %q, got %q", want, got)
 	}
 

@@ -90,7 +90,7 @@ func newEcBalanceFlagSet(name string) (*flag.FlagSet, *ecBalanceFlags) {
 	return fs, &ecBalanceFlags{
 		collection:            fs.String("collection", string(wildcard.CollectionFilterEach), "comma-separated collection names, wildcards, or regex patterns, \""+CollectionDefault+"\" for the collection with no name, or \""+string(wildcard.CollectionFilterEach)+"\" for each collection"),
 		dc:                    fs.String("dataCenter", "", "only apply the balancing for this dataCenter"),
-		shardReplicaPlacement: fs.String("shardReplicaPlacement", "", "replica placement for EC shards, or master default if empty"),
+		shardReplicaPlacement: fs.String("shardReplicaPlacement", "", "EC shard packing limit (e.g. 021); empty = one copy of each shard, not the master volume defaultReplication"),
 		diskType:              fs.String("diskType", "", "the disk type for EC shards (hdd, ssd, or empty for default hdd)"),
 		volumeIds:             fs.String("volumeIds", "", "optional comma-separated list of ec volume ids to balance; defaults to all"),
 		maxParallelization:    fs.Int("maxParallelization", DefaultMaxParallelization, "run up to X tasks in parallel, whenever possible"),

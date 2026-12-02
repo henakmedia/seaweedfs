@@ -18,11 +18,9 @@ import (
 )
 
 const (
-	// henakmedia fork (4.47): EC ratio tuned for a 6-node storage fleet
-	// (4 data + 2 parity = 6 shards, 1 shard per node). Upstream defaults are
-	// 10 data + 4 parity = 14 shards. All code in this repo derives shard
-	// counts from these two constants, so no other EC code needed changes.
-	// Tolerates loss of any 2 of 6 volume servers. Storage overhead 1.5x.
+	// Default to one shard per node on the six-node henakmedia storage fleet.
+	// Reed-Solomon overhead is 1.5x; usable capacity ≈ raw / 1.5. Volumes encoded
+	// with this geometry are not interchangeable with stock SeaweedFS 10+4 servers.
 	DataShardsCount             = 4
 	ParityShardsCount           = 2
 	TotalShardsCount            = DataShardsCount + ParityShardsCount

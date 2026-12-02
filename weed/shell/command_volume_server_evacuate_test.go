@@ -251,8 +251,8 @@ func tightTargetTopology() *master_pb.TopologyInfo {
 		}}
 	}
 	source := node("source:8080", 10, ecShard(1, 0), ecShard(2, 0))
-	// 1 volume slot = 10 shard slots, 8 of them taken by volume 99.
-	target := node("target:8080", 1, ecShard(99, 0, 1, 2, 3, 4, 5, 6, 7))
+	// Volume 99 occupies all but two shard slots.
+	target := node("target:8080", 1, ecShard(99, erasure_coding.AllShardIds()[:erasure_coding.DataShardsCount-2]...))
 	return &master_pb.TopologyInfo{DataCenterInfos: []*master_pb.DataCenterInfo{{
 		Id: "dc1",
 		RackInfos: []*master_pb.RackInfo{
@@ -397,7 +397,7 @@ func TestVolumeServerEvacuateEcFailedMoveGivesBackItsSlots(t *testing.T) {
 	// One free slot: volume 99 takes 9 of the 10.
 	disk := target.DiskInfos[""]
 	si := erasure_coding.ShardsInfoFromVolumeEcShardInformationMessage(disk.EcShardInfos[0])
-	si.Set(erasure_coding.NewShardInfo(8, 0))
+	si.Set(erasure_coding.NewShardInfo(erasure_coding.DataShardsCount-2, 0))
 	disk.EcShardInfos[0].EcIndexBits, disk.EcShardInfos[0].ShardSizes = si.Bitmap(), si.SizesInt64()
 	ssd := erasure_coding.NewShardsInfo()
 	ssd.Set(erasure_coding.NewShardInfo(0, 0))
@@ -436,7 +436,7 @@ func TestVolumeServerEvacuateEcFailedMoveOntoAnExistingShardGivesBackItsSlot(t *
 	c := newEvacuateCommandForTest(0)
 	c.topologyInfo = tightTargetTopology()
 	target := c.topologyInfo.DataCenterInfos[0].RackInfos[1].DataNodeInfos[0]
-	// One free slot: volume 99 takes 8 of the 10 and shard 1.0 the ninth.
+	// Shard 1.0 occupies one of the two remaining slots.
 	disk := target.DiskInfos[""]
 	si := erasure_coding.NewShardsInfo()
 	si.Set(erasure_coding.NewShardInfo(0, 0))

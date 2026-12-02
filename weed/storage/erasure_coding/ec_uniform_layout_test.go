@@ -118,9 +118,9 @@ func TestLocateDataMatchesEncoderForBothLayouts(t *testing.T) {
 				}
 			}
 
-			// The point of the uniform layout: a 2MB range inside one 3MB
+			// The point of the uniform layout: a 2MB range inside one uniform
 			// block is a single interval instead of three 1MB stripes.
-			intervals := LocateData(ctx.LargeBlockSize(), ctx.SmallBlockSize(), shardSize, 6*1024*1024+512*1024, types.Size(2*1024*1024))
+			intervals := LocateData(ctx.LargeBlockSize(), ctx.SmallBlockSize(), shardSize, 512*1024, types.Size(2*1024*1024))
 			if name == "uniform" && len(intervals) != 1 {
 				t.Errorf("uniform layout reads 2MB in %d intervals, want 1", len(intervals))
 			}

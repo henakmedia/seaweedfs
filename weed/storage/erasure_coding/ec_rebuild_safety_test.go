@@ -159,7 +159,7 @@ func TestRebuildEcFiles_TruncatedInputErrorsWithoutPublishing(t *testing.T) {
 	shardHasData, inputFiles, outputFiles := makeRebuildInputs(t, dir, ctx.Total()-1, ctx.Total()-1, size)
 
 	// Truncate one present input to half.
-	if err := os.Truncate(filepath.Join(dir, "in"+ToExt(5)), size/2); err != nil {
+	if err := os.Truncate(filepath.Join(dir, "in"+ToExt(ctx.Total()-2)), size/2); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 

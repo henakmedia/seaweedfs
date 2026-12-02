@@ -57,10 +57,11 @@ func Detection(ctx context.Context, metrics []*types.VolumeHealthMetrics, cluste
 	skippedTooFewNodes := 0
 	consecutivePlanningFailures := 0
 
-	// EC shard replica placement: explicit config wins, else the master default.
+	// EC shard replica placement: explicit config only. Empty means one copy of
+	// each shard / even spread — do not inherit volume defaultReplication.
 	var replicaPlacement *super_block.ReplicaPlacement
-	if clusterInfo != nil {
-		replicaPlacement = super_block.ResolveReplicaPlacement(ecConfig.ReplicaPlacement, clusterInfo.DefaultReplicaPlacement)
+	if ecConfig != nil {
+		replicaPlacement = super_block.ResolveEcShardReplicaPlacement(ecConfig.ReplicaPlacement)
 	}
 	// EC placement honors only the rack/node digits; the data-center digit can't
 	// express a useful per-DC EC shard cap (it maxes at 2). Warn once per cycle so a

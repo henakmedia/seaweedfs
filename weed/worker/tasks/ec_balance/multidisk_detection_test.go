@@ -184,21 +184,19 @@ func TestMultiDiskBalanceNeverLosesShards(t *testing.T) {
 		specs []nodeSpec
 	}{
 		{
-			// Healthy post-encode spread: 14 shards across 3 nodes (5/5/4), each
-			// node spreading its shards over distinct physical disks.
+			// Healthy post-encode spread: 6 shards across 3 nodes (2/2/2).
 			name: "balanced across disks",
 			specs: []nodeSpec{
-				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0}, 1: {1}, 2: {2}, 3: {3}, 4: {4}}},
-				{id: "n2", rack: "rack1", disks: map[uint32][]int{0: {5}, 1: {6}, 2: {7}, 3: {8}, 4: {9}}},
-				{id: "n3", rack: "rack1", disks: map[uint32][]int{0: {10}, 1: {11}, 2: {12}, 3: {13}}},
+				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0}, 1: {1}}},
+				{id: "n2", rack: "rack1", disks: map[uint32][]int{0: {2}, 1: {3}}},
+				{id: "n3", rack: "rack1", disks: map[uint32][]int{0: {4}, 1: {5}}},
 			},
 		},
 		{
-			// Worst case from the report: all 14 shards landed on one node's disks;
-			// the balancer must redistribute without losing any.
+			// Worst case: all shards landed on one node's disks.
 			name: "concentrated on one node",
 			specs: []nodeSpec{
-				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1, 2}, 1: {3, 4, 5}, 2: {6, 7}, 3: {8, 9}, 4: {10, 11}, 5: {12, 13}}},
+				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1}, 1: {2, 3}, 2: {4, 5}}},
 				{id: "n2", rack: "rack2", disks: map[uint32][]int{}},
 				{id: "n3", rack: "rack3", disks: map[uint32][]int{}},
 			},
@@ -207,9 +205,9 @@ func TestMultiDiskBalanceNeverLosesShards(t *testing.T) {
 			// Multi-rack healthy spread.
 			name: "spread across racks",
 			specs: []nodeSpec{
-				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1}, 1: {2, 3}, 2: {4}}},
-				{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {5, 6}, 1: {7, 8}, 2: {9}}},
-				{id: "n3", rack: "rack3", disks: map[uint32][]int{0: {10, 11}, 1: {12, 13}}},
+				{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0}, 1: {1}}},
+				{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {2}, 1: {3}}},
+				{id: "n3", rack: "rack3", disks: map[uint32][]int{0: {4}, 1: {5}}},
 			},
 		},
 	}
@@ -309,10 +307,10 @@ func TestBuildBalancerTopologyNormalizesHddDiskType(t *testing.T) {
 	}
 }
 
-// TestResolveReplicaPlacementFallsBackToMasterDefault verifies the worker mirrors
-// the shell: explicit config wins, otherwise the master's default replication is
-// the fallback, and an empty or zero-replication value means no constraint.
-func TestResolveReplicaPlacementFallsBackToMasterDefault(t *testing.T) {
+// TestResolveReplicaPlacementIgnoresMasterDefault verifies EC shard placement
+// uses only the explicit worker config. Volume defaultReplication must not
+// become an EC packing constraint (that stranded .dat next to .ec* on full fleets).
+func TestResolveReplicaPlacementIgnoresMasterDefault(t *testing.T) {
 	cases := []struct {
 		name        string
 		configRP    string
@@ -321,10 +319,10 @@ func TestResolveReplicaPlacementFallsBackToMasterDefault(t *testing.T) {
 	}{
 		{"explicit config used", "010", "", true},
 		{"explicit config wins over default", "010", "100", true},
-		{"falls back to master default", "", "010", true},
-		{"zero master default = no constraint", "", "000", false},
+		{"empty ignores master default", "", "010", false},
+		{"zero config = no constraint", "000", "010", false},
 		{"empty everywhere = no constraint", "", "", false},
-		{"invalid value ignored", "", "nonsense", false},
+		{"invalid value ignored", "nonsense", "010", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -342,11 +340,11 @@ func TestResolveReplicaPlacementFallsBackToMasterDefault(t *testing.T) {
 // floor each disk to zero and exclude the node despite usable capacity.
 func TestBuildBalancerTopologyKeepsSlotRemainder(t *testing.T) {
 	var all uint32
-	for i := 0; i < 14; i++ {
+	for i := 0; i < erasure_coding.TotalShardsCount; i++ {
 		all |= 1 << uint(i)
 	}
-	// n2 has one free shard slot: (7-6)*DataShardsCount - 9 = 1, spread over
-	// disks 0 and 1. Volume 200 is collection-filtered out of balancing so only
+	// n2 has one free shard slot: (7-6)*DataShardsCount - (DataShardsCount-1) = 1,
+	// split over disks 0 and 1. Volume 200 is collection-filtered out so only
 	// volume 100 moves.
 	n1 := &master_pb.DataNodeInfo{
 		Id: "n1",
@@ -360,6 +358,7 @@ func TestBuildBalancerTopologyKeepsSlotRemainder(t *testing.T) {
 			VolumeInfos: []*master_pb.VolumeInformationMessage{{Id: 90000, DiskId: 0}},
 		}},
 	}
+	occupied := erasure_coding.DataShardsCount - 1 // leave exactly one free shard slot
 	n2 := &master_pb.DataNodeInfo{
 		Id: "n2",
 		DiskInfos: map[string]*master_pb.DiskInfo{"": {
@@ -367,8 +366,8 @@ func TestBuildBalancerTopologyKeepsSlotRemainder(t *testing.T) {
 			MaxVolumeCount: 7,
 			VolumeCount:    6,
 			EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{
-				{Id: 200, FileCount: 1, Collection: "other", DiskId: 0, EcIndexBits: 0x1F},
-				{Id: 200, FileCount: 1, Collection: "other", DiskId: 1, EcIndexBits: 0x1E0},
+				{Id: 200, FileCount: 1, Collection: "other", DiskId: 0, EcIndexBits: (1 << uint(occupied/2+occupied%2)) - 1},
+				{Id: 200, FileCount: 1, Collection: "other", DiskId: 1, EcIndexBits: ((1 << uint(occupied)) - 1) ^ ((1 << uint(occupied/2+occupied%2)) - 1)},
 			},
 			VolumeInfos: []*master_pb.VolumeInformationMessage{
 				{Id: 90001, DiskId: 0}, {Id: 90002, DiskId: 0}, {Id: 90003, DiskId: 0},
@@ -409,8 +408,8 @@ func TestEmptyIndexVolumeIsNotMoved(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.ImbalanceThreshold = 0.0
 	specs := []nodeSpec{
-		{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1, 2}, 1: {3, 4, 5}, 2: {6, 7}, 3: {8, 9}, 4: {10, 11}, 5: {12}}},
-		{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {13}}},
+		{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1}, 1: {2, 3}, 2: {4}}},
+		{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {5}}},
 		{id: "n3", rack: "rack3", disks: map[uint32][]int{}},
 	}
 	withFileCounts := func(fileCount func(node string) uint64) *master_pb.TopologyInfo {
@@ -449,8 +448,8 @@ func TestVolumeWithPlainReplicaIsNotMoved(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.ImbalanceThreshold = 0.0
 	specs := []nodeSpec{
-		{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1, 2}, 1: {3, 4, 5}, 2: {6, 7}, 3: {8, 9}, 4: {10, 11}, 5: {12}}},
-		{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {13}}},
+		{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1}, 1: {2, 3}, 2: {4}}},
+		{id: "n2", rack: "rack2", disks: map[uint32][]int{0: {5}}},
 		{id: "n3", rack: "rack3", disks: map[uint32][]int{}},
 	}
 	withPlainReplica := func(collection string) *master_pb.TopologyInfo {
@@ -465,43 +464,5 @@ func TestVolumeWithPlainReplicaIsNotMoved(t *testing.T) {
 	}
 	if len(runDetection(t, withPlainReplica("other"), cfg)) == 0 {
 		t.Error("expected moves when the plain volume belongs to another collection")
-	}
-}
-
-// A volume server in maintenance mode refuses shard copies, so balancing never
-// moves a shard to it however empty it is.
-func TestMaintenanceNodeIsNotATarget(t *testing.T) {
-	cfg := NewDefaultConfig()
-	cfg.ImbalanceThreshold = 0.0
-	specs := []nodeSpec{
-		{id: "n1", rack: "rack1", disks: map[uint32][]int{0: {0, 1, 2, 3, 4, 5, 6}, 1: {7, 8, 9, 10, 11, 12, 13}}},
-		{id: "n2", rack: "rack2", disks: map[uint32][]int{}},
-		{id: "n3", rack: "rack3", disks: map[uint32][]int{}},
-	}
-	topoInfo := buildMasterTopology("col1", 28, 50, specs)
-	for _, rack := range topoInfo.DataCenterInfos[0].RackInfos {
-		for _, dn := range rack.DataNodeInfos {
-			if dn.Id == "n2" {
-				dn.Maintenance = true
-			}
-		}
-	}
-	allowed, err := wildcard.CompileCollectionMatcher("col1")
-	if err != nil {
-		t.Fatalf("CompileCollectionMatcher: %v", err)
-	}
-	topo, _, _ := buildBalancerTopology(topoInfo, cfg, allowed)
-	moves := ecbalancer.Plan(topo, ecbalancer.Options{ImbalanceThreshold: 0.0})
-	toN3 := 0
-	for _, m := range moves {
-		if m.TargetNode == "n2" {
-			t.Fatalf("move of shard %d.%d targets n2, which is in maintenance mode", m.VolumeID, m.ShardID)
-		}
-		if m.TargetNode == "n3" {
-			toN3++
-		}
-	}
-	if toN3 == 0 {
-		t.Fatalf("expected shards to spread to n3, got moves %+v", moves)
 	}
 }

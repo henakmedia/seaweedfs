@@ -499,16 +499,16 @@ func TestCollectSourceFreeVolumeCountsRefundsClearedShards(t *testing.T) {
 								Type:            "hdd",
 								MaxVolumeCount:  8,
 								VolumeCount:     4,
-								FreeVolumeCount: 1,
+								FreeVolumeCount: 0,
 								VolumeInfos: []*master_pb.VolumeInformationMessage{
 									{Id: 3}, {Id: 6},
 								},
 								EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{
 									{Id: 1, EcIndexBits: 0b00000010001, DiskId: 0}, // shards 0,4
-									{Id: 1, EcIndexBits: 0b10000000100, DiskId: 1}, // shards 2,10
+									{Id: 1, EcIndexBits: 0b00000100100, DiskId: 1}, // shards 2,5
 									{Id: 2, EcIndexBits: 0b00000010001, DiskId: 0},
-									{Id: 2, EcIndexBits: 0b10000000100, DiskId: 1},
-									{Id: 3, EcIndexBits: 0b11111111111111, DiskId: 0}, // interrupted run's leftovers
+									{Id: 2, EcIndexBits: 0b00000100100, DiskId: 1},
+									{Id: 3, EcIndexBits: (1 << erasure_coding.TotalShardsCount) - 1, DiskId: 0}, // interrupted run's leftovers
 								},
 							},
 						},
@@ -519,16 +519,16 @@ func TestCollectSourceFreeVolumeCountsRefundsClearedShards(t *testing.T) {
 	}
 
 	counts := collectSourceFreeVolumeCounts(newTopo(), []needle.VolumeId{3}, nil)
-	assert.Equal(t, 3, counts["3-127.0.0.1:8110"],
-		"the cleared leftovers' ceil(22/10)-ceil(8/10)=2 slots must be refunded")
+	assert.Equal(t, 2, counts["3-127.0.0.1:8110"],
+		"the cleared leftovers' ceil(14/4)-ceil(8/4)=2 slots must be refunded")
 
 	counts = collectSourceFreeVolumeCounts(newTopo(), []needle.VolumeId{6}, nil)
-	assert.Equal(t, 1, counts["6-127.0.0.1:8110"],
+	assert.Equal(t, 0, counts["6-127.0.0.1:8110"],
 		"no refund when the encoded volume has no leftover shards")
 
 	skipped := map[pb.ServerAddress]struct{}{"127.0.0.1:8110": {}}
 	counts = collectSourceFreeVolumeCounts(newTopo(), []needle.VolumeId{3}, skipped)
-	assert.Equal(t, 1, counts["3-127.0.0.1:8110"],
+	assert.Equal(t, 0, counts["3-127.0.0.1:8110"],
 		"no refund on a node the sweep skipped as unreachable")
 }
 
@@ -609,23 +609,24 @@ func TestVerifyEcShardsBeforeDeletePlacement(t *testing.T) {
 	topologyWith := func(nodeShards map[string]uint32) *master_pb.TopologyInfo {
 		var nodes []*master_pb.DataNodeInfo
 		for id, bits := range nodeShards {
-			si := erasure_coding.NewShardsInfo()
-			for sid := 0; sid < erasure_coding.TotalShardsCount; sid++ {
-				if bits&(1<<sid) != 0 {
-					si.Set(erasure_coding.NewShardInfo(erasure_coding.ShardId(sid), 1))
+			disk := &master_pb.DiskInfo{MaxVolumeCount: 100}
+			if bits != 0 {
+				si := erasure_coding.NewShardsInfo()
+				for sid := 0; sid < erasure_coding.TotalShardsCount; sid++ {
+					if bits&(1<<sid) != 0 {
+						si.Set(erasure_coding.NewShardInfo(erasure_coding.ShardId(sid), 1))
+					}
 				}
+				disk.EcShardInfos = []*master_pb.VolumeEcShardInformationMessage{{
+					Id:          uint32(vid),
+					EcIndexBits: si.Bitmap(),
+					ShardSizes:  si.SizesInt64(),
+					EncodeTsNs:  1,
+				}}
 			}
 			nodes = append(nodes, &master_pb.DataNodeInfo{
-				Id: id,
-				DiskInfos: map[string]*master_pb.DiskInfo{"": {
-					MaxVolumeCount: 100,
-					EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{{
-						Id:          uint32(vid),
-						EcIndexBits: si.Bitmap(),
-						ShardSizes:  si.SizesInt64(),
-						EncodeTsNs:  1,
-					}},
-				}},
+				Id:        id,
+				DiskInfos: map[string]*master_pb.DiskInfo{"": disk},
 			})
 		}
 		return &master_pb.TopologyInfo{DataCenterInfos: []*master_pb.DataCenterInfo{{
@@ -639,6 +640,7 @@ func TestVerifyEcShardsBeforeDeletePlacement(t *testing.T) {
 		}}
 	}
 	rp := &super_block.ReplicaPlacement{SameRackCount: 1}
+	allShards := uint32((1 << erasure_coding.TotalShardsCount) - 1)
 
 	// One shard per node: the requested cap is met, deletion is allowed.
 	onePerNode := map[string]uint32{}
@@ -647,9 +649,37 @@ func TestVerifyEcShardsBeforeDeletePlacement(t *testing.T) {
 	}
 	assert.NoError(t, verifyEcShardsBeforeDelete(envWith(topologyWith(onePerNode)), []needle.VolumeId{vid}, types.HardDriveType, false, rp))
 
-	// All 14 shards on one node: over the cap, so the gate refuses to let the
-	// source volume be deleted.
-	err := verifyEcShardsBeforeDelete(envWith(topologyWith(map[string]uint32{"n1:8080": 0x3FFF})), []needle.VolumeId{vid}, types.HardDriveType, false, rp)
+	// All shards on one node while another node still has free receive slots:
+	// over the cap and redistributable, so reclaim is refused.
+	clumpedWithCapacity := map[string]uint32{
+		"n1:8080": allShards,
+		"n2:8080": 0, // empty node contributes FreeEcSlot via MaxVolumeCount
+	}
+	err := verifyEcShardsBeforeDelete(envWith(topologyWith(clumpedWithCapacity)), []needle.VolumeId{vid}, types.HardDriveType, false, rp)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "does not meet the requested replica placement limits")
+
+	// Same clump, but every node is slot-full: placement cannot improve, so a
+	// recoverable set is enough to delete the originals and reclaim space.
+	topologyFull := func() *master_pb.TopologyInfo {
+		si := erasure_coding.NewShardsInfo()
+		for sid := 0; sid < erasure_coding.TotalShardsCount; sid++ {
+			si.Set(erasure_coding.NewShardInfo(erasure_coding.ShardId(sid), 1))
+		}
+		return &master_pb.TopologyInfo{DataCenterInfos: []*master_pb.DataCenterInfo{{
+			Id: "dc1",
+			RackInfos: []*master_pb.RackInfo{{Id: "rack1", DataNodeInfos: []*master_pb.DataNodeInfo{
+				{Id: "n1:8080", DiskInfos: map[string]*master_pb.DiskInfo{"": {
+					MaxVolumeCount: 1, VolumeCount: 1,
+					EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{{
+						Id: uint32(vid), EcIndexBits: si.Bitmap(), ShardSizes: si.SizesInt64(), EncodeTsNs: 1,
+					}},
+				}}},
+				{Id: "n2:8080", DiskInfos: map[string]*master_pb.DiskInfo{"": {
+					MaxVolumeCount: 1, VolumeCount: 1,
+				}}},
+			}}},
+		}}}
+	}
+	assert.NoError(t, verifyEcShardsBeforeDelete(envWith(topologyFull()), []needle.VolumeId{vid}, types.HardDriveType, false, rp))
 }
