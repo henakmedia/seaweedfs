@@ -160,7 +160,7 @@ func (h *ErasureCodingHandler) Descriptor() *plugin_pb.JobTypeDescriptor {
 						{
 							Name:        "free_slots_deadband",
 							Label:       "Free Volume Deadband (M)",
-							Description: "Nodes whose free volume slots differ by at most M are a tie; then fewer live shards wins. Applied as M × data shards (10+4 → ×10). 0 = always pick more free slots.",
+							Description: "Nodes whose free volume slots differ by at most M are a tie; then fewer live shards wins. Applied as M × data shards (4+2 → ×4). 0 = always pick more free slots.",
 							FieldType:   plugin_pb.ConfigFieldType_CONFIG_FIELD_TYPE_INT64,
 							Widget:      plugin_pb.ConfigWidget_CONFIG_WIDGET_NUMBER,
 							MinValue:    &plugin_pb.ConfigValue{Kind: &plugin_pb.ConfigValue_Int64Value{Int64Value: 0}},
@@ -758,9 +758,10 @@ func buildErasureCodingProposal(
 		summary = fmt.Sprintf("Erasure code volume %d from %s", result.VolumeID, sourceNode)
 	}
 
-	// EC encoding reads the full volume, computes shards, and writes 14
-	// shards out to target nodes. Budget 10 min/GB (roughly 2x a plain copy)
-	// so the scheduler grants a deadline scaled to volume size.
+	// EC encoding reads the full volume, computes shards, and writes
+	// TotalShardsCount shards out to target nodes. Budget 10 min/GB
+	// (roughly 2x a plain copy) so the scheduler grants a deadline scaled
+	// to volume size.
 	volumeSizeGB := int64(result.TypedParams.VolumeSize/1024/1024/1024) + 1
 	estimatedRuntimeSeconds := volumeSizeGB * 10 * 60
 

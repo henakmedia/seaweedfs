@@ -504,9 +504,9 @@ func buildECBalanceProposal(result *workertypes.TaskDetectionResult) (*plugin_pb
 		summary = fmt.Sprintf("Move EC shard of volume %d: %s → %s", result.VolumeID, sourceNode, targetNode)
 	}
 
-	// EC shard moves only relocate one shard (1/14 of the volume). Budget
-	// 5 min/GB of full volume size, which conservatively covers the shard
-	// transfer plus mount/registration overhead.
+	// EC shard moves only relocate one shard (~1/TotalShardsCount of the
+	// volume). Budget 5 min/GB of full volume size, which conservatively
+	// covers the shard transfer plus mount/registration overhead.
 	volumeSizeGB := int64(result.TypedParams.VolumeSize/1024/1024/1024) + 1
 	estimatedRuntimeSeconds := volumeSizeGB * 5 * 60
 

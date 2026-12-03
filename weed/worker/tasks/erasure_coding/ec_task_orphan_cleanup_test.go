@@ -10,6 +10,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/admin/topology"
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/volume_server_pb"
+	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/worker/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -40,8 +41,10 @@ func TestCleanupOrphanSkipsWritableSourceReplica(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	expectedShards := erasure_coding.TotalShardsCount
+
 	// Writable source replica: must be left intact.
-	deleted, err := cleanupOrphanSourceReplicas(ctx, clusterInfo, metric, 0)
+	deleted, err := cleanupOrphanSourceReplicas(ctx, clusterInfo, metric, expectedShards)
 	require.NoError(t, err)
 	require.Equal(t, 0, deleted, "a writable source replica must not be deleted")
 	require.True(t, volumeExists(t, grpcClient, volumeID), "writable source volume must still exist")
@@ -50,7 +53,7 @@ func TestCleanupOrphanSkipsWritableSourceReplica(t *testing.T) {
 	_, err = grpcClient.VolumeMarkReadonly(ctx, &volume_server_pb.VolumeMarkReadonlyRequest{VolumeId: volumeID})
 	require.NoError(t, err)
 
-	deleted, err = cleanupOrphanSourceReplicas(ctx, clusterInfo, metric, 0)
+	deleted, err = cleanupOrphanSourceReplicas(ctx, clusterInfo, metric, expectedShards)
 	require.NoError(t, err)
 	require.Equal(t, 1, deleted, "a readonly orphan source replica must be deleted")
 	require.False(t, volumeExists(t, grpcClient, volumeID), "readonly orphan source volume must be deleted")
@@ -65,11 +68,13 @@ func volumeExists(t *testing.T, client volume_server_pb.VolumeServerClient, volu
 }
 
 // buildSingleNodeTopology builds an ActiveTopology with one node (at serverAddr)
-// holding the regular volume, so cleanupOrphanSourceReplicas resolves the
-// replica to the live test server and its gRPC calls reach it.
+// holding the regular volume plus a complete newest-generation EC shard set, so
+// cleanupOrphanSourceReplicas resolves the replica and passes the shard-completeness
+// gate before probing VolumeStatus / VolumeDelete on the live test server.
 func buildSingleNodeTopology(t *testing.T, serverAddr string, volumeID uint32) *topology.ActiveTopology {
 	t.Helper()
 	at := topology.NewActiveTopology(10)
+	allBits := uint32((1 << erasure_coding.TotalShardsCount) - 1)
 	topologyInfo := &master_pb.TopologyInfo{
 		DataCenterInfos: []*master_pb.DataCenterInfo{{
 			Id: "dc1",
@@ -82,6 +87,9 @@ func buildSingleNodeTopology(t *testing.T, serverAddr string, volumeID uint32) *
 							DiskId: 0,
 							VolumeInfos: []*master_pb.VolumeInformationMessage{
 								{Id: volumeID, Collection: "", DiskId: 0},
+							},
+							EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{
+								{Id: volumeID, Collection: "", EcIndexBits: allBits, EncodeTsNs: 1},
 							},
 						},
 					},

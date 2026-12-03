@@ -23,6 +23,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/storage/super_block"
 	"github.com/seaweedfs/seaweedfs/weed/storage/types"
 	"github.com/seaweedfs/seaweedfs/weed/storage/volume_replica"
+	"github.com/seaweedfs/seaweedfs/weed/topology/balancer"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 	"github.com/seaweedfs/seaweedfs/weed/util/wildcard"
 	"github.com/seaweedfs/seaweedfs/weed/wdclient"
@@ -139,6 +140,13 @@ func ProcessEcEncodeBatch(env *Env, writer io.Writer, volumeIds []needle.VolumeI
 	fmt.Printf("Deleting original volumes after EC encoding...\n")
 	if err := doDeleteVolumesWithLocations(env, volumeIds, volumeLocationsMap, maxParallelization); err != nil {
 		return fmt.Errorf("delete original volumes after EC encoding: %w", err)
+	}
+	// Soft reclaim: catch readonly .dat replicas that survived delete (e.g. a
+	// replica that appeared after locations were collected, or a prior failed
+	// run). Never fails the encode — shards are already committed.
+	if reclaimErr := ReclaimOrphanSources(env, writer, nil, volumeIds, erasure_coding.TotalShardsCount, false); reclaimErr != nil {
+		glog.Warningf("post-encode orphan reclaim: %v", reclaimErr)
+		fmt.Fprintf(writer, "warning: post-encode orphan reclaim incomplete: %v\n", reclaimErr)
 	}
 	fmt.Printf("Successfully completed EC encoding for %d volumes\n", len(volumeIds))
 	return nil
@@ -284,6 +292,53 @@ func collectSourceFreeVolumeCounts(topologyInfo *master_pb.TopologyInfo, volumeI
 	return freeVolumeCountMap
 }
 
+// collectSourceDiskHeadroomOK reports whether each volume replica's disk has
+// enough physical free space to generate EC shards beside the .dat without
+// filling past the balancer high-water mark. Local encode writes ~1.5× the
+// volume size as shard files while the source still exists, so we require free
+// bytes >= volume size (covers the parity overhead with margin) and refuse
+// disks already at/above DefaultMaxDiskUsagePercent. Servers that report no
+// DiskTotalBytes keep the previous slot-only behavior (treated as OK).
+func collectSourceDiskHeadroomOK(topologyInfo *master_pb.TopologyInfo, volumeIds []needle.VolumeId) map[string]bool {
+	encoding := make(map[uint32]bool, len(volumeIds))
+	for _, vid := range volumeIds {
+		encoding[uint32(vid)] = true
+	}
+	ok := make(map[string]bool)
+	EachDataNode(topologyInfo, func(dc DataCenterId, rack RackId, dn *master_pb.DataNodeInfo) {
+		addr := dn.Address
+		if addr == "" {
+			addr = dn.Id
+		}
+		for _, diskInfo := range dn.DiskInfos {
+			if diskInfo == nil {
+				continue
+			}
+			for _, v := range diskInfo.VolumeInfos {
+				if v == nil || !encoding[v.Id] {
+					continue
+				}
+				key := fmt.Sprintf("%d-%s", v.Id, addr)
+				if diskInfo.DiskTotalBytes == 0 {
+					ok[key] = true
+					continue
+				}
+				need := v.Size
+				if need == 0 {
+					need = diskInfo.DiskTotalBytes / 100 // tiny volumes: still refuse a 99%+ full disk
+				}
+				if balancer.DiskTooFullAfter(diskInfo.DiskTotalBytes, diskInfo.DiskFreeBytes, 0, balancer.DefaultMaxDiskUsagePercent) {
+					ok[key] = false
+					continue
+				}
+				ok[key] = diskInfo.DiskFreeBytes >= need &&
+					!balancer.DiskTooFullAfter(diskInfo.DiskTotalBytes, diskInfo.DiskFreeBytes, need, balancer.DefaultMaxDiskUsagePercent)
+			}
+		}
+	})
+	return ok
+}
+
 func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.VolumeId]string, volumeIds []needle.VolumeId, maxParallelization int, topologyInfo *master_pb.TopologyInfo) (skippedNodes map[pb.ServerAddress]struct{}, err error) {
 	if !env.isLocked() {
 		return nil, fmt.Errorf("lock is lost")
@@ -304,6 +359,7 @@ func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.Volu
 	}
 
 	freeVolumeCountMap := collectSourceFreeVolumeCounts(topologyInfo, volumeIds, skippedNodes)
+	diskHeadroomOK := collectSourceDiskHeadroomOK(topologyInfo, volumeIds)
 
 	// Filter replicas by free capacity BEFORE marking volumes readonly so that
 	// a failed health check does not strand volumes in readonly state.
@@ -312,12 +368,12 @@ func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.Volu
 		var filteredLocs []wdclient.Location
 		for _, l := range locations[vid] {
 			key := fmt.Sprintf("%d-%s", vid, l.Url)
-			if freeCount, found := freeVolumeCountMap[key]; found && freeCount >= 2 {
+			if freeCount, found := freeVolumeCountMap[key]; found && freeCount >= 2 && diskHeadroomOK[key] {
 				filteredLocs = append(filteredLocs, l)
 			}
 		}
 		if len(filteredLocs) == 0 {
-			return nil, fmt.Errorf("no healthy replicas (FreeVolumeCount >= 2) found for volume %d to use as source for EC encoding", vid)
+			return nil, fmt.Errorf("no healthy replicas (FreeVolumeCount >= 2 and physical headroom for EC shards) found for volume %d to use as source for EC encoding", vid)
 		}
 		filteredLocations[vid] = filteredLocs
 	}

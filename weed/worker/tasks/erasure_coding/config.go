@@ -199,7 +199,7 @@ func GetConfigSpec() base.ConfigSpec {
 				Required:     false,
 				DisplayName:  "Free Volume Deadband (M)",
 				Description:  "Treat |Δfree volume slots| ≤ M as a Place tie and rank by liveShards instead",
-				HelpText:     "0 (default) keeps strict freeSlots ranking. A positive M is volume slots; Place applies M × data shards (10+4 → ×10).",
+				HelpText:     "0 (default) keeps strict freeSlots ranking. A positive M is volume slots; Place applies M × data shards (4+2 → ×4).",
 				Placeholder:  "0",
 				Unit:         config.UnitCount,
 				InputType:    "number",

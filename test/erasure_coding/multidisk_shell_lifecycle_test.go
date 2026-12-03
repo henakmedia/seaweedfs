@@ -49,15 +49,15 @@ func TestMultiDiskECShellLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	defer cluster.Stop()
 
-	require.NoError(t, waitForServer("127.0.0.1:9334", 30*time.Second))
+	require.NoError(t, waitForServer(multiDiskMasterAddr(), 30*time.Second))
 	for i := 0; i < 3; i++ {
-		require.NoError(t, waitForServer(fmt.Sprintf("127.0.0.1:809%d", i), 30*time.Second))
+		require.NoError(t, waitForServer(multiDiskVolumeAddr(i), 30*time.Second))
 	}
 	t.Log("waiting for multi-disk volume servers to register...")
 	time.Sleep(10 * time.Second)
 
 	commandEnv := shell.NewCommandEnv(&shell.ShellOptions{
-		Masters:        stringPtr("127.0.0.1:9334"),
+		Masters:        stringPtr(multiDiskMasterAddr()),
 		GrpcDialOption: grpc.WithInsecure(),
 		FilerGroup:     stringPtr("default"),
 	})
@@ -106,7 +106,7 @@ func TestMultiDiskECShellLifecycle(t *testing.T) {
 			return true
 		}
 		for i := 0; i < 3; i++ {
-			server := fmt.Sprintf("127.0.0.1:809%d", i)
+			server := multiDiskVolumeAddr(i)
 			if spread[server] < 2 {
 				captureCommandOutput(t, shell.Commands[findCommandIndex("volume.grow")],
 					[]string{"-collection", "test", "-dataNode", server, "-count", "4"}, commandEnv)
@@ -142,20 +142,20 @@ func TestMultiDiskECShellLifecycle(t *testing.T) {
 	// ── damage: two shard files vanish from disk ──
 	// Removed straight off disk, then the servers are restarted so the master
 	// relearns the shard set from disk rather than from stale heartbeat state.
-	// This is the recoverable form of the support case: the volume drops to 12
-	// of 14 shards, which is still above the 10 needed to read and rebuild.
+	// This is the recoverable form of the support case: the volume drops by two
+	// shards, which is still at/above DataShardsCount needed to read and rebuild.
 	removed := removeTwoShardFiles(t, testDir, uint32(volumeId))
 	t.Logf("removed shard files for shards %v", removed)
 	require.Len(t, collectDistinctShardIDs(testDir, uint32(volumeId)), erasureShardCount-2)
 
 	require.NoError(t, cluster.RestartVolumeServers(ctx))
 	for i := 0; i < 3; i++ {
-		require.NoError(t, waitForServer(fmt.Sprintf("127.0.0.1:809%d", i), 30*time.Second))
+		require.NoError(t, waitForServer(multiDiskVolumeAddr(i), 30*time.Second))
 	}
-	requirePayload("shard loss + restart") // 12 of 14 remain; reads must survive
+	requirePayload("shard loss + restart") // TotalShardsCount-2 remain; reads must survive
 
-	// The master must now see exactly the 12 shards on disk before any repair
-	// runs. ec.rebuild is driven by the master's view, so a repair planned
+	// The master must now see exactly the reduced shard set on disk before any
+	// repair runs. ec.rebuild is driven by the master's view, so a repair planned
 	// while that view still lists the two dead shards would target the wrong
 	// set. Restart-then-relearn is what makes disk truth and the master agree.
 	require.Eventually(t, func() bool {
@@ -179,7 +179,7 @@ func TestMultiDiskECShellLifecycle(t *testing.T) {
 	}, 60*time.Second, time.Second, "ec.rebuild did not restore all %d shards on disk", erasureShardCount)
 	requirePayload("ec.rebuild")
 
-	// The rebuilt shards are real: master's view and disk truth agree on all 14.
+	// The rebuilt shards are real: master's view and disk truth agree on all shards.
 	require.Eventually(t, func() bool {
 		registered := masterEcShardIds(commandEnv, uint32(volumeId))
 		onDisk := collectDistinctShardIDs(testDir, uint32(volumeId))
@@ -229,10 +229,10 @@ func (c *MultiDiskCluster) startVolumeServers(ctx context.Context) error {
 			maxVolumes = append(maxVolumes, "5")
 		}
 		volumeCmd := exec.CommandContext(ctx, weedBinary, "volume",
-			"-port", fmt.Sprintf("809%d", i),
+			"-port", fmt.Sprintf("%d", multiDiskVolumeBasePort+i),
 			"-dir", strings.Join(diskDirs, ","),
 			"-max", strings.Join(maxVolumes, ","),
-			"-master", "127.0.0.1:9334",
+			"-master", multiDiskMasterAddr(),
 			"-volume.allowUntrustedRemoteEndpoints",
 			"-ip", "127.0.0.1",
 			"-dataCenter", "dc1",
@@ -259,7 +259,7 @@ func (c *MultiDiskCluster) startVolumeServers(ctx context.Context) error {
 // fid so the same needle can be read back after every subsequent operation.
 func uploadPayload(data []byte) (needle.VolumeId, string, error) {
 	assignResult, err := operation.Assign(context.Background(), func(ctx context.Context) pb.ServerAddress {
-		return pb.ServerAddress("127.0.0.1:9334")
+		return pb.ServerAddress(multiDiskMasterAddr())
 	}, grpc.WithInsecure(), &operation.VolumeAssignRequest{
 		Count:       1,
 		Collection:  "test",
@@ -294,7 +294,7 @@ func uploadPayload(data []byte) (needle.VolumeId, string, error) {
 // a currently-registered location — the same route a client read takes, for a
 // plain volume before encoding and for the EC read path after.
 func readFid(fid string, volumeId uint32) ([]byte, error) {
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:9334/dir/lookup?volumeId=%d", volumeId))
+	resp, err := http.Get(fmt.Sprintf("http://%s/dir/lookup?volumeId=%d", multiDiskMasterAddr(), volumeId))
 	if err != nil {
 		return nil, err
 	}
