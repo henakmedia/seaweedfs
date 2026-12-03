@@ -18,8 +18,11 @@ import (
 )
 
 const (
-	DataShardsCount             = 10
-	ParityShardsCount           = 4
+	// Default to one shard per node on the six-node henakmedia storage fleet.
+	// Reed-Solomon overhead is 1.5x; usable capacity ≈ raw / 1.5. Volumes encoded
+	// with this geometry are not interchangeable with stock SeaweedFS 10+4 servers.
+	DataShardsCount             = 4
+	ParityShardsCount           = 2
 	TotalShardsCount            = DataShardsCount + ParityShardsCount
 	MaxShardCount               = 32 // Maximum number of shards since ShardBits is uint32 (bits 0-31)
 	MinTotalDisks               = TotalShardsCount/ParityShardsCount + 1

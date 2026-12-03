@@ -108,8 +108,8 @@ func (h *ECBalanceHandler) Descriptor() *plugin_pb.JobTypeDescriptor {
 						{
 							Name:        "shard_replica_placement",
 							Label:       "Shard Replica Placement",
-							Description: "EC shard replica placement constraint (e.g. 020); empty uses the master default replication (even spread only when that default is empty or zero). Mirrors the ec.balance -shardReplicaPlacement flag.",
-							Placeholder: "master default",
+							Description: "EC shard packing limit (e.g. 020); empty = one copy of each shard (does not inherit volume defaultReplication). Mirrors ec.balance -shardReplicaPlacement.",
+							Placeholder: "empty = one copy / even spread",
 							FieldType:   plugin_pb.ConfigFieldType_CONFIG_FIELD_TYPE_STRING,
 							Widget:      plugin_pb.ConfigWidget_CONFIG_WIDGET_TEXT,
 						},
@@ -504,9 +504,9 @@ func buildECBalanceProposal(result *workertypes.TaskDetectionResult) (*plugin_pb
 		summary = fmt.Sprintf("Move EC shard of volume %d: %s → %s", result.VolumeID, sourceNode, targetNode)
 	}
 
-	// EC shard moves only relocate one shard (1/14 of the volume). Budget
-	// 5 min/GB of full volume size, which conservatively covers the shard
-	// transfer plus mount/registration overhead.
+	// EC shard moves only relocate one shard (~1/TotalShardsCount of the
+	// volume). Budget 5 min/GB of full volume size, which conservatively
+	// covers the shard transfer plus mount/registration overhead.
 	volumeSizeGB := int64(result.TypedParams.VolumeSize/1024/1024/1024) + 1
 	estimatedRuntimeSeconds := volumeSizeGB * 5 * 60
 

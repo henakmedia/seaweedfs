@@ -56,9 +56,9 @@ func TestRecoverOneRemoteEcShardInterval_SufficientShards(t *testing.T) {
 func TestRecoverOneRemoteEcShardInterval_InsufficientShards(t *testing.T) {
 	shardIdToRecover := erasure_coding.ShardId(5)
 
-	// Create shard locations with only 8 shards (less than DataShardsCount=10)
+	// Create shard locations with fewer than DataShardsCount shards
 	shardLocations := make(map[erasure_coding.ShardId][]pb.ServerAddress)
-	for i := 0; i < 8; i++ {
+	for i := 0; i < erasure_coding.DataShardsCount-1; i++ {
 		if i != int(shardIdToRecover) {
 			shardLocations[erasure_coding.ShardId(i)] = []pb.ServerAddress{"localhost:8080"}
 		}
@@ -222,24 +222,25 @@ func TestRecoverOneRemoteEcShardInterval_ReconstructDataSlicing(t *testing.T) {
 		t.Fatalf("Failed to encode: %v", err)
 	}
 
-	// Simulate loss of shard 5
-	originalShard5 := make([]byte, shardSize)
-	copy(originalShard5, bufs[5])
-	bufs[5] = nil
+	// Simulate loss of the last data shard.
+	const lost = erasure_coding.DataShardsCount - 1
+	originalShard := make([]byte, shardSize)
+	copy(originalShard, bufs[lost])
+	bufs[lost] = nil
 
 	// Reconstruct using only TotalShardsCount elements (not MaxShardCount)
 	if err := enc.ReconstructData(bufs[:erasure_coding.TotalShardsCount]); err != nil {
 		t.Fatalf("Failed to reconstruct data: %v", err)
 	}
 
-	// Verify shard 5 was recovered correctly
-	if bufs[5] == nil {
-		t.Errorf("Shard 5 was not recovered")
+	// Verify the data shard was recovered correctly
+	if bufs[lost] == nil {
+		t.Errorf("Shard %d was not recovered", lost)
 	} else {
-		for i := range originalShard5 {
-			if originalShard5[i] != bufs[5][i] {
-				t.Errorf("Recovered shard 5 data mismatch at byte %d: expected %d, got %d",
-					i, originalShard5[i], bufs[5][i])
+		for i := range originalShard {
+			if originalShard[i] != bufs[lost][i] {
+				t.Errorf("Recovered shard %d data mismatch at byte %d: expected %d, got %d",
+					lost, i, originalShard[i], bufs[lost][i])
 				break
 			}
 		}
@@ -301,7 +302,7 @@ func TestRecoverOneRemoteEcShardInterval_ParityShardRecovery(t *testing.T) {
 func TestRecoverOneRemoteEcShardInterval_ConcurrentShardReading(t *testing.T) {
 	// Simulate the concurrent reading pattern in recoverOneRemoteEcShardInterval
 
-	shardIdToRecover := erasure_coding.ShardId(7)
+	shardIdToRecover := erasure_coding.ShardId(erasure_coding.DataShardsCount - 1)
 
 	shardLocations := make(map[erasure_coding.ShardId][]pb.ServerAddress)
 	for i := 0; i < erasure_coding.TotalShardsCount; i++ {
@@ -367,13 +368,14 @@ func TestRecoverOneRemoteEcShardInterval_ConcurrentShardReading(t *testing.T) {
 // buffers beyond TotalShardsCount were incorrectly counted as available
 func TestRecoverOneRemoteEcShardInterval_BuggyMaxShardCount(t *testing.T) {
 	// This test would have failed with the original buggy code that iterated up to MaxShardCount
-	// The bug: if bufs[15..31] had non-nil values, they would be counted as "available"
-	// even though they should be ignored (only indices 0-13 matter for TotalShardsCount=14)
+	// The bug: if buffers outside the EC layout had non-nil values, they would be counted as "available"
+	// even though they should be ignored
 
 	bufs := make([][]byte, erasure_coding.MaxShardCount)
 
-	// Set up only 9 valid shards (less than DataShardsCount=10)
-	for i := 0; i < 9; i++ {
+	// Set up one fewer valid shard than reconstruction needs.
+	const validShards = erasure_coding.DataShardsCount - 1
+	for i := 0; i < validShards; i++ {
 		bufs[i] = make([]byte, 1024)
 	}
 
@@ -394,9 +396,9 @@ func TestRecoverOneRemoteEcShardInterval_BuggyMaxShardCount(t *testing.T) {
 		}
 	}
 
-	// With corrected code: should have 9 available shards (insufficient)
-	if len(availableShards) != 9 {
-		t.Errorf("Expected 9 available shards, got %d", len(availableShards))
+	// With corrected code: the valid shards are insufficient
+	if len(availableShards) != validShards {
+		t.Errorf("Expected %d available shards, got %d", validShards, len(availableShards))
 	}
 
 	if len(availableShards) >= erasure_coding.DataShardsCount {
@@ -411,9 +413,10 @@ func TestRecoverOneRemoteEcShardInterval_BuggyMaxShardCount(t *testing.T) {
 		}
 	}
 
-	// The buggy code would have counted 9 + 18 = 27 shards (WRONG!)
-	if buggyAvailableCount != 27 {
-		t.Errorf("Expected buggy logic to count 27 shards, got %d", buggyAvailableCount)
+	// The buggy code counted buffers outside the configured geometry.
+	const overcount = validShards + erasure_coding.MaxShardCount - erasure_coding.TotalShardsCount
+	if buggyAvailableCount != overcount {
+		t.Errorf("Expected buggy logic to count %d shards, got %d", overcount, buggyAvailableCount)
 	}
 
 	t.Logf("Corrected code: %d shards (correct, insufficient)", len(availableShards))

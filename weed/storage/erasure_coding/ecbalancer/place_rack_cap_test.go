@@ -18,10 +18,10 @@ import (
 
 // placedTotalsPerRack checks every shard was placed and returns the number of
 // shards per rack.
-func placedTotalsPerRack(t *testing.T, res *PlaceResult) map[string]int {
+func placedTotalsPerRack(t *testing.T, res *PlaceResult, expectedShards int) map[string]int {
 	t.Helper()
-	if len(res.Destinations) != erasure_coding.TotalShardsCount {
-		t.Fatalf("placed %d shards, want %d", len(res.Destinations), erasure_coding.TotalShardsCount)
+	if len(res.Destinations) != expectedShards {
+		t.Fatalf("placed %d shards, want %d", len(res.Destinations), expectedShards)
 	}
 	totals := map[string]int{}
 	for _, d := range res.Destinations {
@@ -85,7 +85,7 @@ func TestPlaceTotalShardsPerRackCap(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Place: %v", err)
 			}
-			assertMaxPerRack(t, placedTotalsPerRack(t, res), 2)
+			assertMaxPerRack(t, placedTotalsPerRack(t, res, erasure_coding.TotalShardsCount), 2)
 		})
 	}
 }
@@ -100,7 +100,7 @@ func TestPlaceTotalCapWithStarvedRack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
-	totals := placedTotalsPerRack(t, res)
+	totals := placedTotalsPerRack(t, res, erasure_coding.TotalShardsCount)
 	assertMaxPerRack(t, totals, 2)
 	assertNotRelaxed(t, res, "rack-total-cap")
 }
@@ -145,11 +145,11 @@ func TestPlaceTotalCapRisesForNearlyFullRacks(t *testing.T) {
 			for rk, slots := range tc.starved {
 				setRackFreeSlots(topo, rk, slots)
 			}
-			res, err := topo.Place(1, "c1", allShards(), Constraints{}, PlaceDurabilityFirst)
+			res, err := topo.Place(1, "c1", test104Shards(), Constraints{Ratio: ratio(10, 4)}, PlaceDurabilityFirst)
 			if err != nil {
 				t.Fatalf("Place: %v", err)
 			}
-			totals := placedTotalsPerRack(t, res)
+			totals := placedTotalsPerRack(t, res, 14)
 			assertMaxPerRack(t, totals, tc.wantCap)
 			for rk, want := range tc.wantHeld {
 				if totals[rk] != want {
@@ -194,7 +194,7 @@ func TestPlaceTotalCapKeepsPreferredTagTier(t *testing.T) {
 			t.Errorf("shard %d landed on untagged disk %d of %s", sid, d.DiskID, d.Node)
 		}
 	}
-	placedTotalsPerRack(t, res)
+	placedTotalsPerRack(t, res, erasure_coding.TotalShardsCount)
 }
 
 // TestPlaceSkipsRackWithFullDisks: once a rack's disks hit the per-disk cap
@@ -209,7 +209,7 @@ func TestPlaceSkipsRackWithFullDisks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
-	totals := placedTotalsPerRack(t, res)
+	totals := placedTotalsPerRack(t, res, erasure_coding.TotalShardsCount)
 	if totals["rack1"] > erasure_coding.ParityShardsCount {
 		t.Errorf("rack1 holds %d shards on one disk, want at most %d", totals["rack1"], erasure_coding.ParityShardsCount)
 	}
@@ -244,7 +244,7 @@ func TestPlaceTotalCapCountsSameRackCount(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Place: %v", err)
 			}
-			assertMaxPerRack(t, placedTotalsPerRack(t, res), 3)
+			assertMaxPerRack(t, placedTotalsPerRack(t, res, erasure_coding.TotalShardsCount), 3)
 			assertNotRelaxed(t, res, "replica-placement")
 			assertNotRelaxed(t, res, "rack-total-cap")
 			perNode := map[string]int{}

@@ -74,7 +74,7 @@ func TestPickBestDiskOnNode(t *testing.T) {
 		if got := pickBestDiskOnNode(n, vk, "", 1, 6); got != 2 {
 			t.Errorf("ratio 6: got disk %d, want 2", got)
 		}
-		if got := pickBestDiskOnNode(n, vk, "", 1, erasure_coding.DataShardsCount); got != 1 {
+		if got := pickBestDiskOnNode(n, vk, "", 1, 10); got != 1 {
 			t.Errorf("boundary 10: got disk %d, want 1", got)
 		}
 	})

@@ -220,7 +220,7 @@ func (this Interval) sameAs(that Interval) bool {
 func TestLocateData2(t *testing.T) {
 	// Use ecdFileSize-1 to simulate the fallback path in LocateEcShardNeedleInterval
 	// when datFileSize is not available (old EC volumes without .vif datFileSize).
-	intervals := LocateData(ErasureCodingLargeBlockSize, ErasureCodingSmallBlockSize, 3221225472-1, 21479557912, 4194339)
+	intervals := LocateData(ErasureCodingLargeBlockSize, ErasureCodingSmallBlockSize, 3221225472-1, 2*ErasureCodingLargeBlockSize*DataShardsCount+4721432, 4194339)
 	assert.Equal(t, intervals, []Interval{
 		{BlockIndex: 4, InnerBlockOffset: 527128, Size: 521448, IsLargeBlock: false, LargeBlockRowsCount: 2},
 		{BlockIndex: 5, InnerBlockOffset: 0, Size: 1048576, IsLargeBlock: false, LargeBlockRowsCount: 2},
@@ -232,7 +232,7 @@ func TestLocateData2(t *testing.T) {
 
 func TestLocateData3(t *testing.T) {
 	// Use ecdFileSize-1 to simulate the fallback path in LocateEcShardNeedleInterval
-	intervals := LocateData(ErasureCodingLargeBlockSize, ErasureCodingSmallBlockSize, 3221225472-1, 30782909808, 112568)
+	intervals := LocateData(ErasureCodingLargeBlockSize, ErasureCodingSmallBlockSize, 3221225472-1, 2*ErasureCodingLargeBlockSize*DataShardsCount+9308073328, 112568)
 	for _, interval := range intervals {
 		fmt.Printf("%+v\n", interval)
 	}
@@ -254,7 +254,7 @@ func TestLocateData_ExactMultiple_Issue8947(t *testing.T) {
 	assert.Equal(t, 1, len(intervals))
 	assert.True(t, intervals[0].IsLargeBlock, "data in 3rd large row should be in large blocks")
 	assert.Equal(t, 3, intervals[0].LargeBlockRowsCount)
-	assert.Equal(t, 20, intervals[0].BlockIndex) // block 20 = shard 0 of 3rd row
+	assert.Equal(t, 2*DataShardsCount, intervals[0].BlockIndex)
 }
 
 func TestLocateData_Issue8179(t *testing.T) {

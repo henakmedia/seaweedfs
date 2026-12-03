@@ -17,13 +17,14 @@ import (
 
 // TestEcShardMapRegister tests that EC shards are properly registered
 func TestEcShardMapRegister(t *testing.T) {
+	const split = erasure_coding.TotalShardsCount / 2
 	ecShardMap := make(EcShardMap)
 
 	// Create test nodes with EC shards
 	node1 := newEcNode("dc1", "rack1", "node1", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6})
+		addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()[:split])
 	node2 := newEcNode("dc1", "rack1", "node2", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{7, 8, 9, 10, 11, 12, 13})
+		addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()[split:])
 
 	ecShardMap.registerEcNode(node1, "c1")
 	ecShardMap.registerEcNode(node2, "c1")
@@ -41,12 +42,12 @@ func TestEcShardMapRegister(t *testing.T) {
 	}
 
 	// Verify shard distribution
-	for i := 0; i < 7; i++ {
+	for i := 0; i < split; i++ {
 		if len(locations[i]) != 1 || locations[i][0].Info.Id != "node1" {
 			t.Errorf("Shard %d should be on node1", i)
 		}
 	}
-	for i := 7; i < erasure_coding.TotalShardsCount; i++ {
+	for i := split; i < erasure_coding.TotalShardsCount; i++ {
 		if len(locations[i]) != 1 || locations[i][0].Info.Id != "node2" {
 			t.Errorf("Shard %d should be on node2", i)
 		}
@@ -91,7 +92,7 @@ func TestRebuildEcVolumesInsufficientShards(t *testing.T) {
 
 	// Create a volume with insufficient shards (less than DataShardsCount)
 	node1 := newEcNode("dc1", "rack1", "node1", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4}) // Only 5 shards
+		addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()[:erasure_coding.DataShardsCount-1])
 
 	erb := &ecRebuilder{
 		env:     &Env{},
@@ -261,9 +262,9 @@ func TestDuplicateShards(t *testing.T) {
 func TestPrepareDataToRecoverTargetShardCount(t *testing.T) {
 	var logBuffer bytes.Buffer
 
-	// Create a node with 10 shards (0-9)
+	// Create a node that holds all the data shards
 	node1 := newEcNode("dc1", "rack1", "node1", 100).
-		addEcVolumeAndShardsForTest(1, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+		addEcVolumeAndShardsForTest(1, "c1", erasure_coding.AllShardIds()[:erasure_coding.DataShardsCount])
 
 	erb := &ecRebuilder{
 		env:     &Env{},
@@ -272,11 +273,11 @@ func TestPrepareDataToRecoverTargetShardCount(t *testing.T) {
 	}
 
 	locations := make(EcShardLocations, erasure_coding.MaxShardCount)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < erasure_coding.DataShardsCount; i++ {
 		locations[i] = []*EcNode{node1}
 	}
 
-	// Shards 10-13 are missing, but 14-31 should NOT be reported
+	// Parity shards are missing. IDs outside the default layout should be absent.
 	_, _, err := erb.prepareDataToRecover(node1, "c1", needle.VolumeId(1), locations, nil)
 	if err != nil {
 		t.Fatalf("prepareDataToRecover failed: %v", err)
@@ -285,17 +286,14 @@ func TestPrepareDataToRecoverTargetShardCount(t *testing.T) {
 	output := logBuffer.String()
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 
-	// We expect "use existing shard 1.0" through "use existing shard 1.9" (10 lines)
-	// and "missing shard 1.10" through "missing shard 1.13" (4 lines)
-	// Total 14 lines expected. Shards 14-31 should be absent.
-	expectedLineCount := 14
+	// Expect one line per data or parity shard.
+	expectedLineCount := erasure_coding.TotalShardsCount
 	if len(lines) != expectedLineCount {
 		t.Errorf("Expected %d lines of output, got %d. Output:\n%s", expectedLineCount, len(lines), output)
 	}
 
-	for i := 14; i < erasure_coding.MaxShardCount; i++ {
-		if strings.Contains(output, "shard 1."+strings.TrimSpace(string(rune('0'+i)))) ||
-			strings.Contains(output, "shard 1."+fmt.Sprintf("%d", i)) {
+	for i := expectedLineCount; i < erasure_coding.MaxShardCount; i++ {
+		if strings.Contains(output+"\n", fmt.Sprintf("shard 1.%d\n", i)) {
 			t.Errorf("Shard 1.%d should not be reported in output", i)
 		}
 	}
@@ -423,8 +421,8 @@ func TestRebuildOneEcVolumeSkipsUncheckedSourcesOnEmptyRebuilder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rebuilder := startEcBalanceFakeServer(t, vid)
-			a := startEcBalanceFakeServer(t, vid, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
-			b := startEcBalanceFakeServer(t, vid, 10, 11, 12, 13)
+			a := startEcBalanceFakeServer(t, vid, 0, 1, 2, 3)
+			b := startEcBalanceFakeServer(t, vid, 4, 5)
 			a.run = 1000
 			if tc.bInfoErr == nil {
 				b.run = 1000
@@ -432,12 +430,12 @@ func TestRebuildOneEcVolumeSkipsUncheckedSourcesOnEmptyRebuilder(t *testing.T) {
 				b.run, b.infoErr = 2000, tc.bInfoErr
 			}
 			nodeR := newEcNode("dc1", "rack1", rebuilder.nodeId(), 100)
-			nodeA := newEcNode("dc1", "rack1", a.nodeId(), 100).addEcVolumeAndShardsForTest(vid, "c1", []erasure_coding.ShardId{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
-			nodeB := newEcNode("dc1", "rack1", b.nodeId(), 100).addEcVolumeAndShardsForTest(vid, "c1", []erasure_coding.ShardId{10, 11, 12, 13})
+			nodeA := newEcNode("dc1", "rack1", a.nodeId(), 100).addEcVolumeAndShardsForTest(vid, "c1", []erasure_coding.ShardId{0, 1, 2, 3})
+			nodeB := newEcNode("dc1", "rack1", b.nodeId(), 100).addEcVolumeAndShardsForTest(vid, "c1", []erasure_coding.ShardId{4, 5})
 			locations := make(EcShardLocations, erasure_coding.MaxShardCount)
 			for i := 0; i < erasure_coding.TotalShardsCount; i++ {
 				locations[i] = []*EcNode{nodeA}
-				if i >= 10 {
+				if i >= erasure_coding.DataShardsCount {
 					locations[i] = []*EcNode{nodeB}
 				}
 			}
@@ -458,8 +456,8 @@ func TestRebuildOneEcVolumeSkipsUncheckedSourcesOnEmptyRebuilder(t *testing.T) {
 					fromB++
 				}
 			}
-			if fromA != 10 {
-				t.Fatalf("expected 10 shards copied from the checked source, got %d", fromA)
+			if fromA != erasure_coding.DataShardsCount {
+				t.Fatalf("expected %d shards copied from the checked source, got %d", erasure_coding.DataShardsCount, fromA)
 			}
 			if tc.wantFromB != (fromB > 0) {
 				t.Fatalf("copies from the second source = %d, want any: %v", fromB, tc.wantFromB)

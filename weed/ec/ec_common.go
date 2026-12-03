@@ -868,7 +868,10 @@ func EcBalance(env *Env, collections []string, dc string, ecReplicaPlacement *su
 			if lastErr != nil {
 				return fmt.Errorf("no receiving targets remain: %w", lastErr)
 			}
-			return fmt.Errorf("no free ec shard slots. only %d left", totalFreeEcSlots)
+			// Still run the planner: the dedup phase deletes duplicate shard
+			// copies without needing a receive slot, which is often the only way
+			// a full cluster can free space before moves become possible.
+			glog.V(0).Infof("no free ec shard slots for receive; running balance for dedup only")
 		}
 
 		// A fresh collection can still describe an applied move through a

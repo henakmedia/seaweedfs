@@ -9,17 +9,7 @@ import (
 
 func TestDefaultECConfig(t *testing.T) {
 	ec := DefaultECConfig()
-	assert.Equal(t, 10, ec.DataShards)
-	assert.Equal(t, 4, ec.ParityShards)
-	assert.Equal(t, 14, ec.TotalShards())
-	assert.Equal(t, 4, ec.CanLoseShards())
-	assert.True(t, ec.IsDataShard(0))
-	assert.True(t, ec.IsDataShard(9))
-	assert.False(t, ec.IsDataShard(10))
-	assert.True(t, ec.IsParityShard(13))
-	assert.False(t, ec.IsParityShard(14))
-	assert.Equal(t, []int{0, 1, 10, 11}, ec.SortShardsDataFirst([]int{11, 1, 10, 0}))
-	assert.Equal(t, []int{13, 12, 2, 1}, ec.SortShardsParityFirst([]int{2, 13, 1, 12}))
+	assert.Equal(t, ECConfig{DataShards: 4, ParityShards: 2}, ec)
 }
 
 func TestNewECConfig(t *testing.T) {
@@ -54,7 +44,7 @@ func TestNewReplicationConfigFromString(t *testing.T) {
 func TestCalculateDistribution(t *testing.T) {
 	rep, err := NewReplicationConfigFromString("110")
 	require.NoError(t, err)
-	dist := CalculateDistribution(DefaultECConfig(), rep)
+	dist := CalculateDistribution(ECConfig{DataShards: 10, ParityShards: 4}, rep)
 
 	assert.Equal(t, 7, dist.TargetShardsPerDC)
 	assert.Equal(t, 4, dist.TargetShardsPerRack)
@@ -88,14 +78,14 @@ func TestCalculateDistributionMaxWithinLossBudget(t *testing.T) {
 	assert.Equal(t, 4, dist.MaxShardsPerNode)
 
 	// a level whose even share already exceeds the budget keeps the slack bound
-	dist = CalculateDistribution(DefaultECConfig(), rep)
+	dist = CalculateDistribution(ECConfig{DataShards: 10, ParityShards: 4}, rep)
 	assert.Equal(t, 6, dist.MaxShardsPerDC) // even 5 > 4: DC loss is not survivable anyway
 }
 
 func TestCalculateDistributionSingleDomain(t *testing.T) {
 	rep, err := NewReplicationConfigFromString("000")
 	require.NoError(t, err)
-	dist := CalculateDistribution(DefaultECConfig(), rep)
+	dist := CalculateDistribution(ECConfig{DataShards: 10, ParityShards: 4}, rep)
 	assert.Equal(t, 14, dist.TargetShardsPerDC)
 	assert.Equal(t, 14, dist.MaxShardsPerDC)
 }
@@ -117,7 +107,7 @@ func TestFaultToleranceAnalysis(t *testing.T) {
 func TestFaultToleranceAnalysisNotSurvivable(t *testing.T) {
 	rep, err := NewReplicationConfigFromString("000")
 	require.NoError(t, err)
-	dist := CalculateDistribution(DefaultECConfig(), rep)
+	dist := CalculateDistribution(ECConfig{DataShards: 10, ParityShards: 4}, rep)
 	analysis := dist.FaultToleranceAnalysis()
 	assert.Contains(t, analysis, "DC Failure: NOT SURVIVABLE")
 	assert.Contains(t, analysis, "Rack Failure: NOT SURVIVABLE")
@@ -493,7 +483,7 @@ func TestPlanRebalanceNoDuplicateShardOnNode(t *testing.T) {
 }
 
 func TestCalculateDistributionZeroReplication(t *testing.T) {
-	dist := CalculateDistribution(DefaultECConfig(), ReplicationConfig{})
+	dist := CalculateDistribution(ECConfig{DataShards: 10, ParityShards: 4}, ReplicationConfig{})
 	assert.Equal(t, 14, dist.TargetShardsPerDC)
 	assert.Contains(t, dist.Summary(), "Data Centers: 1")
 	assert.NotPanics(t, func() { dist.FaultToleranceAnalysis() })

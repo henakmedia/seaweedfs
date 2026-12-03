@@ -176,8 +176,8 @@ func assertShards(t *testing.T, name string, f *ecRebuildFakeServer, vid uint32,
 // failing node, and the failing copy is removed afterwards.
 func TestRebuildChecksumReplacesCorruptShardOfCompleteVolume(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(9, 14))
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(4, erasure_coding.TotalShardsCount))
 
 	out := runChecksumRebuild(t, true, true, holder, rebuilder)
 
@@ -187,8 +187,8 @@ func TestRebuildChecksumReplacesCorruptShardOfCompleteVolume(t *testing.T) {
 	if slices.Contains(rebuilder.copiedIds, 3) {
 		t.Errorf("the corrupt shard was copied to the rebuilder: %v", rebuilder.copiedIds)
 	}
-	assertShards(t, "rebuilder", rebuilder, vid, append([]uint32{3}, shardRange(9, 14)...))
-	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2, 4, 5, 6, 7, 8})
+	assertShards(t, "rebuilder", rebuilder, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
+	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2})
 	if !strings.Contains(out, "removed corrupt shards 1.[3]") {
 		t.Errorf("expected the corrupt copy removal in the output:\n%s", out)
 	}
@@ -197,42 +197,42 @@ func TestRebuildChecksumReplacesCorruptShardOfCompleteVolume(t *testing.T) {
 // A corrupt shard on the rebuilder itself is regenerated in place and kept.
 func TestRebuildChecksumRegeneratesCorruptShardOnRebuilder(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9))
-	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(9, 14), 11)
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4))
+	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(4, erasure_coding.TotalShardsCount), 5)
 
 	out := runChecksumRebuild(t, true, true, holder, rebuilder)
 
 	if rebuilder.rebuilds != 1 {
 		t.Fatalf("rebuilder ran %d rebuilds, want 1\n%s", rebuilder.rebuilds, out)
 	}
-	if slices.Contains(rebuilder.deleted, 11) || holder.deleted != nil {
+	if slices.Contains(rebuilder.deleted, 5) || holder.deleted != nil {
 		t.Errorf("deleted: rebuilder %v, holder %v; the regenerated shard must stay", rebuilder.deleted, holder.deleted)
 	}
-	assertShards(t, "rebuilder", rebuilder, vid, shardRange(9, 14))
-	assertShards(t, "holder", holder, vid, shardRange(0, 9))
+	assertShards(t, "rebuilder", rebuilder, vid, shardRange(4, erasure_coding.TotalShardsCount))
+	assertShards(t, "holder", holder, vid, shardRange(0, 4))
 }
 
 // A corrupt copy of a shard another holder serves intact needs no rebuild:
 // only the corrupt copy is removed.
 func TestRebuildChecksumRemovesCorruptDuplicate(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-	other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(9, 14)...))
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+	other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
 
 	out := runChecksumRebuild(t, true, true, holder, other)
 
 	if holder.rebuilds+other.rebuilds != 0 {
 		t.Fatalf("no rebuild expected, got %d\n%s", holder.rebuilds+other.rebuilds, out)
 	}
-	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2, 4, 5, 6, 7, 8})
-	assertShards(t, "other", other, vid, append([]uint32{3}, shardRange(9, 14)...))
+	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2})
+	assertShards(t, "other", other, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
 }
 
 // Dry-run scrubs and reports, but copies, rebuilds and removes nothing.
 func TestRebuildChecksumDryRun(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(9, 14))
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(4, erasure_coding.TotalShardsCount))
 
 	out := runChecksumRebuild(t, false, true, holder, rebuilder)
 
@@ -256,15 +256,15 @@ func TestRebuildChecksumDryRun(t *testing.T) {
 // Without -checksum a complete volume is neither scrubbed nor rebuilt.
 func TestRebuildWithoutChecksumSkipsCompleteVolume(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(9, 14))
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(4, erasure_coding.TotalShardsCount))
 
 	runChecksumRebuild(t, true, false, holder, rebuilder)
 
 	if holder.scrubs+rebuilder.scrubs != 0 || holder.rebuilds+rebuilder.rebuilds != 0 {
 		t.Errorf("scrubs %d, rebuilds %d; want none", holder.scrubs+rebuilder.scrubs, holder.rebuilds+rebuilder.rebuilds)
 	}
-	assertShards(t, "holder", holder, vid, shardRange(0, 9))
+	assertShards(t, "holder", holder, vid, shardRange(0, 4))
 }
 
 // The removal of a corrupt duplicate is the whole repair of that volume, so a
@@ -272,19 +272,19 @@ func TestRebuildWithoutChecksumSkipsCompleteVolume(t *testing.T) {
 func TestRebuildChecksumReportsDuplicateRemovalFailures(t *testing.T) {
 	const vid = uint32(1)
 	t.Run("unmount fails", func(t *testing.T) {
-		holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-		other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(9, 14)...))
+		holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+		other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
 		holder.failUnmount = true
 
 		out, err := runChecksumRebuildLocked(t, true, true, nil, holder, other)
 		if err == nil || !strings.Contains(err.Error(), "unmount refused") {
 			t.Fatalf("expected the failed removal to fail the run, got %v\n%s", err, out)
 		}
-		assertShards(t, "holder", holder, vid, shardRange(0, 9))
+		assertShards(t, "holder", holder, vid, shardRange(0, 4))
 	})
 	t.Run("lock lost", func(t *testing.T) {
-		holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-		other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(9, 14)...))
+		holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+		other := startEcRebuildFakeServer(t, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
 
 		out, err := runChecksumRebuildLocked(t, true, true, func() bool { return false }, holder, other)
 		if err == nil || !strings.Contains(err.Error(), "lock is lost") {
@@ -300,14 +300,14 @@ func TestRebuildChecksumReportsDuplicateRemovalFailures(t *testing.T) {
 // other nodes is still repaired.
 func TestRebuildChecksumScrubFailureFailsRun(t *testing.T) {
 	const vid = uint32(1)
-	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 9), 3)
-	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(9, 14))
+	holder := startEcRebuildFakeServer(t, vid, shardRange(0, 4), 3)
+	rebuilder := startEcRebuildFakeServer(t, vid, shardRange(4, erasure_coding.TotalShardsCount))
 	rebuilder.failScrub = true
 
 	out, err := runChecksumRebuildLocked(t, true, true, nil, holder, rebuilder)
 	if err == nil || !strings.Contains(err.Error(), "scrub refused") {
 		t.Fatalf("expected the failed scrub to fail the run, got %v\n%s", err, out)
 	}
-	assertShards(t, "rebuilder", rebuilder, vid, append([]uint32{3}, shardRange(9, 14)...))
-	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2, 4, 5, 6, 7, 8})
+	assertShards(t, "rebuilder", rebuilder, vid, append([]uint32{3}, shardRange(4, erasure_coding.TotalShardsCount)...))
+	assertShards(t, "holder", holder, vid, []uint32{0, 1, 2})
 }

@@ -38,24 +38,26 @@ func (c *commandEcEncode) Help() string {
 	2. apply erasure coding to the volume
 	3. (optionally) re-balance encoded shards across multiple volume servers
 
-	The erasure coding is 10.4. So ideally you have more than 14 volume servers, and you can afford
-	to lose 4 volume servers.
+	The erasure coding is 4.2 (henakmedia fork; upstream is 10.4). Ideally you have 6 volume
+	servers so each of the 6 shards sits on its own node, and you can afford to lose 2 volume
+	servers.
 
-	If the number of volumes are not high, the worst case is that you only have 4 volume servers,
-	and the shards are spread as 4,4,3,3, respectively. You can afford to lose one volume server.
+	If the shards are packed onto fewer servers, the worst case on 3 volume servers is a 2,2,2
+	spread. You can still afford to lose one volume server.
 
-	If you only have less than 4 volume servers, with erasure coding, at least you can afford to
-	have 4 corrupted shard files.
+	If you have fewer than 2 volume servers, with erasure coding you can still afford 2
+	corrupted shard files.
 
 	The guarantee follows from where shards land: a volume survives the loss of any
-	nodes (or racks) that hold at most parityShards (4) shards between them. Spread
+	nodes (or racks) that hold at most parityShards (2 by default) shards between them. Spread
 	is best-effort; -shardReplicaPlacement requests limits: its rack digit
 	sets the requested shards per rack, and its node digit the requested shards
 	per node (the data-center digit is not used for EC). For example
 	-shardReplicaPlacement=021 requests at most 1 shard per node and 2 per rack.
-	Only when the final placement meets these limits does losing one rack cost
-	at most 2 shards, so the encode fails (and keeps the original volumes)
-	when the cluster cannot honor them.
+	Empty -shardReplicaPlacement means one copy of each shard (does not inherit the
+	master's volume defaultReplication). When the cluster is too full to rebalance,
+	a recoverable shard set is still enough to delete the originals and reclaim space;
+	placement limits only block reclaim while free receive slots remain to satisfy them.
 
 	The -collection parameter is a comma-separated list of collection names, with
 	"*" and "?" wildcards, and regex patterns:
@@ -215,7 +217,7 @@ func newEcEncodeFlagSet(name string) (*flag.FlagSet, *ecEncodeFlags) {
 		maxParallelization:    fs.Int("maxParallelization", DefaultMaxParallelization, "run up to X tasks in parallel, whenever possible"),
 		batchSize:             fs.Int("batchSize", DefaultEcBatchSize, "encode/re-balance/verify/delete up to this many volumes at a time (0 = all in one batch)"),
 		forceChanges:          fs.Bool("force", false, "force the encoding even if the cluster has less than recommended 4 nodes"),
-		shardReplicaPlacement: fs.String("shardReplicaPlacement", "", "replica placement for EC shards, or master default if empty"),
+		shardReplicaPlacement: fs.String("shardReplicaPlacement", "", "EC shard packing limit (e.g. 021); empty = one copy of each shard, not the master volume defaultReplication"),
 		sourceDiskTypeStr:     fs.String("sourceDiskType", "", "filter source volumes by disk type (hdd, ssd, or empty for all)"),
 		diskTypeStr:           fs.String("diskType", "", "target disk type for EC shards (hdd, ssd, or empty for default hdd)"),
 		applyBalancing:        fs.Bool("rebalance", true, "re-balance EC shards after creation (default: true)"),

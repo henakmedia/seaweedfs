@@ -12,6 +12,7 @@ import (
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
 	"github.com/seaweedfs/seaweedfs/weed/shell"
+	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/storage/needle"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,8 +24,8 @@ import (
 // EC-encodes a volume, then runs ec.balance, asserting hard invariants the older
 // integration tests only logged:
 //
-//   - after encode the full set of 14 EC shards exists,
-//   - ec.balance never loses a shard (still 14 distinct shards afterwards),
+//   - after encode the full set of TotalShardsCount EC shards exists,
+//   - ec.balance never loses a shard (still TotalShardsCount distinct shards afterwards),
 //   - shards end up spread across more than one disk per node, and
 //   - cluster.status counts physical disks (not one per node) and matches the
 //     real on-disk distribution.
@@ -41,15 +42,15 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 	require.NoError(t, err)
 	defer cluster.Stop()
 
-	require.NoError(t, waitForServer("127.0.0.1:9334", 30*time.Second))
+	require.NoError(t, waitForServer(multiDiskMasterAddr(), 30*time.Second))
 	for i := 0; i < 3; i++ {
-		require.NoError(t, waitForServer(fmt.Sprintf("127.0.0.1:809%d", i), 30*time.Second))
+		require.NoError(t, waitForServer(multiDiskVolumeAddr(i), 30*time.Second))
 	}
 	t.Log("waiting for multi-disk volume servers to register...")
 	time.Sleep(10 * time.Second)
 
 	commandEnv := shell.NewCommandEnv(&shell.ShellOptions{
-		Masters:        stringPtr("127.0.0.1:9334"),
+		Masters:        stringPtr(multiDiskMasterAddr()),
 		GrpcDialOption: grpc.WithInsecure(),
 		FilerGroup:     stringPtr("default"),
 	})
@@ -58,7 +59,7 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 	// Upload enough small files that the volume holds real data to encode.
 	var volumeId needle.VolumeId
 	for retry := 0; retry < 5; retry++ {
-		volumeId, err = uploadTestDataToMaster([]byte(strings.Repeat("multidisk-ec-9593 ", 64)), "127.0.0.1:9334")
+		volumeId, err = uploadTestDataToMaster([]byte(strings.Repeat("multidisk-ec-9593 ", 64)), multiDiskMasterAddr())
 		if err == nil {
 			break
 		}
@@ -66,7 +67,7 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 	}
 	require.NoError(t, err, "failed to upload test data")
 	for i := 0; i < 40; i++ {
-		if _, e := uploadTestDataToMaster([]byte(strings.Repeat("filler ", 128)), "127.0.0.1:9334"); e != nil {
+		if _, e := uploadTestDataToMaster([]byte(strings.Repeat("filler ", 128)), multiDiskMasterAddr()); e != nil {
 			break
 		}
 	}
@@ -95,7 +96,7 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 			return true
 		}
 		for i := 0; i < 3; i++ {
-			server := fmt.Sprintf("127.0.0.1:809%d", i)
+			server := multiDiskVolumeAddr(i)
 			if spread[server] < 2 {
 				captureCommandOutput(t, shell.Commands[findCommandIndex("volume.grow")],
 					[]string{"-collection", "test", "-dataNode", server, "-count", "4"}, commandEnv)
@@ -115,7 +116,7 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 	t.Logf("ec.encode output:\n%s", out)
 	require.NoError(t, err, "ec.encode failed")
 
-	// All 14 shards must exist after encoding.
+	// All TotalShardsCount shards must exist after encoding.
 	require.Eventually(t, func() bool {
 		return len(collectDistinctShardIDs(testDir, uint32(volumeId))) == erasureShardCount
 	}, 30*time.Second, time.Second, "expected all %d EC shards after encode, got %v",
@@ -152,7 +153,7 @@ func TestMultiDiskECBalanceNoShardLoss(t *testing.T) {
 	t.Logf("cluster.status reports %d physical disks (>= %d holding this volume's shards)", n, usedDisks)
 }
 
-const erasureShardCount = 14 // 10 data + 4 parity
+var erasureShardCount = erasure_coding.TotalShardsCount
 
 // collectDistinctShardIDs returns the set of EC shard ids present for a volume
 // across every disk of every server in the multi-disk test layout.

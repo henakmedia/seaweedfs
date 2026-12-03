@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
+	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/storage/needle"
 	"github.com/seaweedfs/seaweedfs/weed/topology"
 )
@@ -54,7 +55,7 @@ func newStatisticsMaster(t *testing.T) *MasterServer {
 
 	// EC shards are not replicated here, so the volume sits on one node
 	ms.Topo.SyncDataNodeEcShards([]*master_pb.VolumeEcShardInformationMessage{
-		{Id: 2, Collection: "c1", EcIndexBits: 1<<14 - 1, ShardSizes: ecShardSizes(14, 100), FileCount: 7},
+		{Id: 2, Collection: "c1", EcIndexBits: 1<<erasure_coding.TotalShardsCount - 1, ShardSizes: ecShardSizes(erasure_coding.TotalShardsCount, 100), FileCount: 7},
 	}, newNode("127.0.0.4"))
 
 	return ms
@@ -72,11 +73,11 @@ func TestStatisticsLogicalSizes(t *testing.T) {
 	}
 
 	// 1000 bytes on each of two replicas, plus every shard of the EC volume
-	if got, want := resp.UsedSize, uint64(2*1000+14*100); got != want {
+	if got, want := resp.UsedSize, uint64(2*1000+erasure_coding.TotalShardsCount*100); got != want {
 		t.Errorf("used size: got %d, want %d", got, want)
 	}
-	// one replica, and the 10 data shards of the EC volume
-	if got, want := resp.LogicalUsedSize, uint64(1000+10*100); got != want {
+	// one replica, and the data shards of the EC volume
+	if got, want := resp.LogicalUsedSize, uint64(1000+erasure_coding.DataShardsCount*100); got != want {
 		t.Errorf("logical used size: got %d, want %d", got, want)
 	}
 

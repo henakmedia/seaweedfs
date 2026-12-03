@@ -23,6 +23,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/storage/super_block"
 	"github.com/seaweedfs/seaweedfs/weed/storage/types"
 	"github.com/seaweedfs/seaweedfs/weed/storage/volume_replica"
+	"github.com/seaweedfs/seaweedfs/weed/topology/balancer"
 	"github.com/seaweedfs/seaweedfs/weed/util"
 	"github.com/seaweedfs/seaweedfs/weed/util/wildcard"
 	"github.com/seaweedfs/seaweedfs/weed/wdclient"
@@ -118,10 +119,19 @@ func ProcessEcEncodeBatch(env *Env, writer io.Writer, volumeIds []needle.VolumeI
 	// safely verified and deleted without waiting for all batches to finish.
 	// skippedNodes are excluded so a recovered node's stale orphan is never
 	// paired with a new-generation shard.
-	if err := EcBalance(env, balanceCollections, "", rp, diskType, maxParallelization, 0, applyBalancing, skippedNodes, nil, volumeIds); err != nil {
-		return fmt.Errorf("re-balance ec shards for collection(s) %v: %w", balanceCollections, err)
+	//
+	// A full cluster often cannot receive shard moves. Treat that as a warning,
+	// not a hard failure: a recoverable shard set is enough to delete the
+	// originals and reclaim the 2× (or worse) disk that keeping both would cost.
+	balanceErr := EcBalance(env, balanceCollections, "", rp, diskType, maxParallelization, 0, applyBalancing, skippedNodes, nil, volumeIds)
+	if balanceErr != nil {
+		fmt.Fprintf(writer, "warning: EC rebalance incomplete for collection(s) %v (%v); continuing to verify/delete originals if the shard set is recoverable\n", balanceCollections, balanceErr)
+		glog.Warningf("EC rebalance incomplete for %v: %v", balanceCollections, balanceErr)
 	}
-	if err := verifyEcShardsBeforeDelete(env, volumeIds, diskType, applyBalancing, rp); err != nil {
+	// Only insist on spread when rebalance actually ran cleanly; otherwise the
+	// clump/placement gates already soften when no free slots remain.
+	expectSpread := applyBalancing && balanceErr == nil
+	if err := verifyEcShardsBeforeDelete(env, volumeIds, diskType, expectSpread, rp); err != nil {
 		return fmt.Errorf("verify EC shards before deleting originals: %w", err)
 	}
 	// Past verify the EC copy is recoverable; a delete failure below must not
@@ -130,6 +140,13 @@ func ProcessEcEncodeBatch(env *Env, writer io.Writer, volumeIds []needle.VolumeI
 	fmt.Printf("Deleting original volumes after EC encoding...\n")
 	if err := doDeleteVolumesWithLocations(env, volumeIds, volumeLocationsMap, maxParallelization); err != nil {
 		return fmt.Errorf("delete original volumes after EC encoding: %w", err)
+	}
+	// Soft reclaim: catch readonly .dat replicas that survived delete (e.g. a
+	// replica that appeared after locations were collected, or a prior failed
+	// run). Never fails the encode — shards are already committed.
+	if reclaimErr := ReclaimOrphanSources(env, writer, nil, volumeIds, erasure_coding.TotalShardsCount, false); reclaimErr != nil {
+		glog.Warningf("post-encode orphan reclaim: %v", reclaimErr)
+		fmt.Fprintf(writer, "warning: post-encode orphan reclaim incomplete: %v\n", reclaimErr)
 	}
 	fmt.Printf("Successfully completed EC encoding for %d volumes\n", len(volumeIds))
 	return nil
@@ -183,13 +200,12 @@ func rollbackFailedEcEncode(env *Env, writer io.Writer, volumeIds []needle.Volum
 }
 
 func checkEcEncodeCapacity(topologyInfo *master_pb.TopologyInfo, volumeCount int, diskType types.DiskType, collectionForMessage string) error {
-	// Pre-flight check: verify the target disk type has capacity for EC shards.
-	// This prevents encoding shards only to fail during rebalance. Reuse the
-	// caller's topology snapshot instead of issuing another VolumeList to the
-	// master per batch.
+	// Pre-flight: shards are generated beside the source volume, then (ideally)
+	// rebalanced. Zero free receive slots no longer blocks encode — reclaim after
+	// a recoverable verify still deletes the originals and frees more space than
+	// the temporary local shards cost. Warn so operators know spread may stall.
 	_, totalFreeEcSlots := CollectEcVolumeServersByDc(topologyInfo, "", diskType)
 
-	// Each volume needs TotalShardsCount (14) shards distributed.
 	requiredSlots := volumeCount * erasure_coding.TotalShardsCount
 	if totalFreeEcSlots < 1 {
 		if diskType != types.HardDriveType {
@@ -197,16 +213,19 @@ func checkEcEncodeCapacity(topologyInfo *master_pb.TopologyInfo, volumeCount int
 			if collectionForMessage != "" {
 				tryDiskTypeMessage = fmt.Sprintf("Try:\n  ec.encode -collection=%s -diskType=hdd\nOr omit -diskType to use the default (hdd)", collectionForMessage)
 			}
-			return fmt.Errorf("no free ec shard slots on disk type '%s'. The target disk type has no capacity.\n"+
-				"Your volumes are likely on a different disk type. %s", diskType, tryDiskTypeMessage)
+			fmt.Printf("Warning: no free ec shard slots on disk type '%s'. Encode will keep shards local and still delete originals once the set is recoverable. %s\n",
+				diskType, tryDiskTypeMessage)
+		} else {
+			fmt.Printf("Warning: no free ec shard slots on disk type '%s' (only %d left). Encode will keep shards local if needed and still delete originals once the set is recoverable.\n",
+				diskType, totalFreeEcSlots)
 		}
-		return fmt.Errorf("no free ec shard slots. only %d left on disk type '%s'", totalFreeEcSlots, diskType)
+		return nil
 	}
 
 	if totalFreeEcSlots < requiredSlots {
 		fmt.Printf("Warning: limited EC shard capacity. Need %d slots for %d volumes, but only %d slots available on disk type '%s'.\n",
 			requiredSlots, volumeCount, totalFreeEcSlots, diskType)
-		fmt.Printf("Rebalancing may not achieve optimal distribution.\n")
+		fmt.Printf("Rebalancing may not achieve optimal distribution; originals are still deleted once the shard set is recoverable.\n")
 	}
 	return nil
 }
@@ -273,6 +292,53 @@ func collectSourceFreeVolumeCounts(topologyInfo *master_pb.TopologyInfo, volumeI
 	return freeVolumeCountMap
 }
 
+// collectSourceDiskHeadroomOK reports whether each volume replica's disk has
+// enough physical free space to generate EC shards beside the .dat without
+// filling past the balancer high-water mark. Local encode writes ~1.5× the
+// volume size as shard files while the source still exists, so we require free
+// bytes >= volume size (covers the parity overhead with margin) and refuse
+// disks already at/above DefaultMaxDiskUsagePercent. Servers that report no
+// DiskTotalBytes keep the previous slot-only behavior (treated as OK).
+func collectSourceDiskHeadroomOK(topologyInfo *master_pb.TopologyInfo, volumeIds []needle.VolumeId) map[string]bool {
+	encoding := make(map[uint32]bool, len(volumeIds))
+	for _, vid := range volumeIds {
+		encoding[uint32(vid)] = true
+	}
+	ok := make(map[string]bool)
+	EachDataNode(topologyInfo, func(dc DataCenterId, rack RackId, dn *master_pb.DataNodeInfo) {
+		addr := dn.Address
+		if addr == "" {
+			addr = dn.Id
+		}
+		for _, diskInfo := range dn.DiskInfos {
+			if diskInfo == nil {
+				continue
+			}
+			for _, v := range diskInfo.VolumeInfos {
+				if v == nil || !encoding[v.Id] {
+					continue
+				}
+				key := fmt.Sprintf("%d-%s", v.Id, addr)
+				if diskInfo.DiskTotalBytes == 0 {
+					ok[key] = true
+					continue
+				}
+				need := v.Size
+				if need == 0 {
+					need = diskInfo.DiskTotalBytes / 100 // tiny volumes: still refuse a 99%+ full disk
+				}
+				if balancer.DiskTooFullAfter(diskInfo.DiskTotalBytes, diskInfo.DiskFreeBytes, 0, balancer.DefaultMaxDiskUsagePercent) {
+					ok[key] = false
+					continue
+				}
+				ok[key] = diskInfo.DiskFreeBytes >= need &&
+					!balancer.DiskTooFullAfter(diskInfo.DiskTotalBytes, diskInfo.DiskFreeBytes, need, balancer.DefaultMaxDiskUsagePercent)
+			}
+		}
+	})
+	return ok
+}
+
 func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.VolumeId]string, volumeIds []needle.VolumeId, maxParallelization int, topologyInfo *master_pb.TopologyInfo) (skippedNodes map[pb.ServerAddress]struct{}, err error) {
 	if !env.isLocked() {
 		return nil, fmt.Errorf("lock is lost")
@@ -293,6 +359,7 @@ func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.Volu
 	}
 
 	freeVolumeCountMap := collectSourceFreeVolumeCounts(topologyInfo, volumeIds, skippedNodes)
+	diskHeadroomOK := collectSourceDiskHeadroomOK(topologyInfo, volumeIds)
 
 	// Filter replicas by free capacity BEFORE marking volumes readonly so that
 	// a failed health check does not strand volumes in readonly state.
@@ -301,12 +368,12 @@ func doEcEncode(env *Env, writer io.Writer, volumeIdToCollection map[needle.Volu
 		var filteredLocs []wdclient.Location
 		for _, l := range locations[vid] {
 			key := fmt.Sprintf("%d-%s", vid, l.Url)
-			if freeCount, found := freeVolumeCountMap[key]; found && freeCount >= 2 {
+			if freeCount, found := freeVolumeCountMap[key]; found && freeCount >= 2 && diskHeadroomOK[key] {
 				filteredLocs = append(filteredLocs, l)
 			}
 		}
 		if len(filteredLocs) == 0 {
-			return nil, fmt.Errorf("no healthy replicas (FreeVolumeCount >= 2) found for volume %d to use as source for EC encoding", vid)
+			return nil, fmt.Errorf("no healthy replicas (FreeVolumeCount >= 2 and physical headroom for EC shards) found for volume %d to use as source for EC encoding", vid)
 		}
 		filteredLocations[vid] = filteredLocs
 	}
@@ -721,16 +788,29 @@ func ecShardsClumpedOnOneNode(topoInfo *master_pb.TopologyInfo, vid needle.Volum
 	for addr := range byNode {
 		holder = addr
 	}
+	if !ecClusterHasFreeShardSlotsExcluding(topoInfo, diskType, holder) {
+		return "", false
+	}
+	return holder, true
+}
+
+// ecClusterHasFreeShardSlots reports whether any volume server has a free EC
+// receive slot on diskType.
+func ecClusterHasFreeShardSlots(topoInfo *master_pb.TopologyInfo, diskType types.DiskType) bool {
+	return ecClusterHasFreeShardSlotsExcluding(topoInfo, diskType, "")
+}
+
+func ecClusterHasFreeShardSlotsExcluding(topoInfo *master_pb.TopologyInfo, diskType types.DiskType, exclude pb.ServerAddress) bool {
 	ecNodes, _ := CollectEcVolumeServersByDc(topoInfo, "", diskType)
 	for _, en := range ecNodes {
-		if pb.NewServerAddressFromDataNode(en.Info) == holder {
+		if exclude != "" && pb.NewServerAddressFromDataNode(en.Info) == exclude {
 			continue
 		}
 		if en.FreeEcSlot > 0 {
-			return holder, true
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 // verifyEcShardAttempts and verifyEcShardRetryInterval bound how long
@@ -916,8 +996,14 @@ func verifyEcShardsBeforeDelete(env *Env, volumeIds []needle.VolumeId, diskType 
 				}
 			}
 			if violations := ecShardPlacementViolations(vid, byNode, rackOf, rp); len(violations) > 0 {
-				lastPlacement = append(lastPlacement, violations...)
-				continue
+				// Placement caps are hard only when the cluster can still move
+				// shards to satisfy them. With no free receive slots, keeping the
+				// originals would waste space without improving placement.
+				if ecClusterHasFreeShardSlots(topoInfo, diskType) {
+					lastPlacement = append(lastPlacement, violations...)
+					continue
+				}
+				glog.Warningf("EC placement limits not met for volume %d but no free shard slots remain to redistribute; proceeding with reclaim: %v", vid, violations)
 			}
 			if degraded {
 				lastDegraded = append(lastDegraded, fmt.Sprintf("volume %d: %d/%d shards", vid, union.Count(), totalShards))

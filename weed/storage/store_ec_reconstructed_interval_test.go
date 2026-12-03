@@ -76,7 +76,7 @@ func readEcNeedle(t *testing.T, vid needle.VolumeId, missing, corrupt shards) (n
 // failure when it couldn't (5 shards left). success is not needle validation:
 // rebuilt from corrupt parity, the interval counts success while the read fails.
 func TestEcReconstructedIntervalCounter(t *testing.T) {
-	parity := shards{10, 11, 12, 13}
+	parity := shards(erasure_coding.AllShardIds()[erasure_coding.DataShardsCount:])
 	for _, c := range []struct {
 		vid              needle.VolumeId
 		missing, corrupt shards
@@ -85,7 +85,7 @@ func TestEcReconstructedIntervalCounter(t *testing.T) {
 	}{
 		{17, nil, nil, false, 0, 0},
 		{18, shards{0}, nil, false, 1, 0},
-		{19, shards{0, 6, 7, 8, 9, 10, 11, 12, 13}, nil, true, 0, 1},
+		{19, append(shards{0}, erasure_coding.AllShardIds()[erasure_coding.DataShardsCount:]...), nil, true, 0, 1},
 		{20, nil, append(shards{0}, parity...), true, 0, 0},
 		{21, shards{0}, parity, true, 1, 0},
 	} {
@@ -123,7 +123,7 @@ func TestEcReconstructedIntervalLogLine(t *testing.T) {
 	if n, lines := markers("store_ec=3", 22, shards{0}); len(lines) != 1 || !strings.HasSuffix(lines[0], prefix(22, n)+"result=success error=<nil>") {
 		t.Errorf("success line %q", lines)
 	}
-	if n, lines := markers("store_ec=3", 23, shards{0, 6, 7, 8, 9, 10, 11, 12, 13}); len(lines) != 1 ||
+	if n, lines := markers("store_ec=3", 23, append(shards{0}, erasure_coding.AllShardIds()[erasure_coding.DataShardsCount:]...)); len(lines) != 1 ||
 		!strings.Contains(lines[0], prefix(23, n)+"result=failure error=") || strings.HasSuffix(lines[0], "error=<nil>") {
 		t.Errorf("failure line %q", lines)
 	}

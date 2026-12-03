@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/storage/super_block"
 )
 
@@ -62,8 +61,8 @@ func planAndCheckRackTotals(t *testing.T, topo *Topology, opts Options, maxPerRa
 			t.Errorf("rack %s holds %d shards, want at most %d", rk, n, maxPerRack)
 		}
 	}
-	if sum != erasure_coding.TotalShardsCount {
-		t.Errorf("%d shards placed, want %d", sum, erasure_coding.TotalShardsCount)
+	if sum != 14 {
+		t.Errorf("%d shards placed, want %d", sum, 14)
 	}
 	if again := Plan(topo, opts); len(again) != 0 {
 		t.Errorf("second Plan is not a no-op: %+v", again)
@@ -254,7 +253,7 @@ func TestPlanRackTotalCap(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			racks, held := build(tc.free, tc.held)
-			if got := planRackTotalCap(capTestVk, racks, held, erasure_coding.TotalShardsCount, nil); got != tc.want {
+			if got := planRackTotalCap(capTestVk, racks, held, 14, nil); got != tc.want {
 				t.Errorf("planRackTotalCap = %d, want %d", got, tc.want)
 			}
 		})

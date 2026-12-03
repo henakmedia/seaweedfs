@@ -840,9 +840,9 @@ func TestDiskAwareECRebalancing(t *testing.T) {
 	defer cluster.Stop()
 
 	// Wait for servers to be ready
-	require.NoError(t, waitForServer("127.0.0.1:9334", 30*time.Second))
+	require.NoError(t, waitForServer(multiDiskMasterAddr(), 30*time.Second))
 	for i := 0; i < 3; i++ {
-		require.NoError(t, waitForServer(fmt.Sprintf("127.0.0.1:809%d", i), 30*time.Second))
+		require.NoError(t, waitForServer(multiDiskVolumeAddr(i), 30*time.Second))
 	}
 
 	// Wait longer for volume servers to register with master and create volumes
@@ -851,7 +851,7 @@ func TestDiskAwareECRebalancing(t *testing.T) {
 
 	// Create command environment
 	options := &shell.ShellOptions{
-		Masters:        stringPtr("127.0.0.1:9334"),
+		Masters:        stringPtr(multiDiskMasterAddr()),
 		GrpcDialOption: grpc.WithInsecure(),
 		FilerGroup:     stringPtr("default"),
 	}
@@ -863,7 +863,7 @@ func TestDiskAwareECRebalancing(t *testing.T) {
 	var volumeId needle.VolumeId
 	testData := []byte("Disk-aware EC rebalancing test data - this needs to be large enough to create a volume")
 	for retry := 0; retry < 5; retry++ {
-		volumeId, err = uploadTestDataToMaster(testData, "127.0.0.1:9334")
+		volumeId, err = uploadTestDataToMaster(testData, multiDiskMasterAddr())
 		if err == nil {
 			break
 		}
@@ -1062,6 +1062,22 @@ func (c *MultiDiskCluster) Stop() {
 	}
 }
 
+// Multi-disk integration tests use a fixed port block away from common local
+// listeners (8090 is often taken by unrelated services, which made waitForServer
+// succeed while the volume process failed to bind and never heartbeated).
+const (
+	multiDiskMasterPort     = 9334
+	multiDiskVolumeBasePort = 28090
+)
+
+func multiDiskMasterAddr() string {
+	return fmt.Sprintf("127.0.0.1:%d", multiDiskMasterPort)
+}
+
+func multiDiskVolumeAddr(i int) string {
+	return fmt.Sprintf("127.0.0.1:%d", multiDiskVolumeBasePort+i)
+}
+
 // startMultiDiskCluster starts a SeaweedFS cluster with multiple disks per volume server
 func startMultiDiskCluster(ctx context.Context, dataDir string) (*MultiDiskCluster, error) {
 	weedBinary := findWeedBinary()
@@ -1077,7 +1093,7 @@ func startMultiDiskCluster(ctx context.Context, dataDir string) (*MultiDiskClust
 
 	// Start master server on a different port to avoid conflict
 	masterCmd := exec.CommandContext(ctx, weedBinary, "master",
-		"-port", "9334",
+		"-port", fmt.Sprintf("%d", multiDiskMasterPort),
 		"-mdir", masterDir,
 		"-volumeSizeLimitMB", "10",
 		"-ip", "127.0.0.1",
@@ -1119,14 +1135,14 @@ func startMultiDiskCluster(ctx context.Context, dataDir string) (*MultiDiskClust
 			maxVolumes = append(maxVolumes, "5")
 		}
 
-		port := fmt.Sprintf("809%d", i)
+		port := fmt.Sprintf("%d", multiDiskVolumeBasePort+i)
 		rack := fmt.Sprintf("rack%d", i)
 
 		volumeCmd := exec.CommandContext(ctx, weedBinary, "volume",
 			"-port", port,
 			"-dir", strings.Join(diskDirs, ","),
 			"-max", strings.Join(maxVolumes, ","),
-			"-master", "127.0.0.1:9334",
+			"-master", multiDiskMasterAddr(),
 			"-volume.allowUntrustedRemoteEndpoints",
 			"-ip", "127.0.0.1",
 			"-dataCenter", "dc1",

@@ -24,7 +24,7 @@ func ecTopo(node1Collection string) *master_pb.TopologyInfo {
 		Id: "node1",
 		DiskInfos: map[string]*master_pb.DiskInfo{
 			"": {Type: "", MaxVolumeCount: 100, EcShardInfos: []*master_pb.VolumeEcShardInformationMessage{
-				{Id: 100, FileCount: 1, Collection: node1Collection, DiskId: 0, EcIndexBits: 0x3FFF}, // 14 shards
+				{Id: 100, FileCount: 1, Collection: node1Collection, DiskId: 0, EcIndexBits: 0x3F}, // all default shards
 			}},
 		},
 	}
@@ -56,10 +56,10 @@ func TestBuildBalancerTopology(t *testing.T) {
 }
 
 // TestBuildBalancerTopologyGroupsByHost: two volume servers on host 10.0.0.1
-// (different ports) plus three other hosts, a 10+4 volume concentrated on the
+// (different ports) plus three other hosts, a default-geometry volume concentrated on the
 // 10.0.0.1 machine. Four machines is enough to spread within parity, so after
-// planning the 10.0.0.1 machine must hold <=4 shards of the volume -- which only
-// holds if its two ports are grouped into one machine (host wired into the build).
+// planning the 10.0.0.1 machine must hold <=ParityShardsCount shards of the
+// volume — which only holds if its two ports are grouped into one machine.
 func TestBuildBalancerTopologyGroupsByHost(t *testing.T) {
 	mkNode := func(id string, bits uint32) *master_pb.DataNodeInfo {
 		di := &master_pb.DiskInfo{Type: "", MaxVolumeCount: 100}
@@ -68,12 +68,20 @@ func TestBuildBalancerTopologyGroupsByHost(t *testing.T) {
 		}
 		return &master_pb.DataNodeInfo{Id: id, DiskInfos: map[string]*master_pb.DiskInfo{"": di}}
 	}
+	half := erasure_coding.TotalShardsCount / 2
+	var low, high uint32
+	for i := 0; i < half; i++ {
+		low |= 1 << uint(i)
+	}
+	for i := half; i < erasure_coding.TotalShardsCount; i++ {
+		high |= 1 << uint(i)
+	}
 	topoInfo := &master_pb.TopologyInfo{
 		DataCenterInfos: []*master_pb.DataCenterInfo{{
 			Id: "dc1",
 			RackInfos: []*master_pb.RackInfo{{Id: "rack1", DataNodeInfos: []*master_pb.DataNodeInfo{
-				mkNode("10.0.0.1:8080", 0x007F), // shards 0-6 on host 10.0.0.1
-				mkNode("10.0.0.1:8081", 0x3F80), // shards 7-13 on host 10.0.0.1
+				mkNode("10.0.0.1:8080", low),  // first half of shards on host 10.0.0.1
+				mkNode("10.0.0.1:8081", high), // second half on the same host
 				mkNode("10.0.0.2:8080", 0),
 				mkNode("10.0.0.3:8080", 0),
 				mkNode("10.0.0.4:8080", 0),
@@ -85,7 +93,7 @@ func TestBuildBalancerTopologyGroupsByHost(t *testing.T) {
 	moves := ecbalancer.Plan(topo, ecbalancer.Options{ImbalanceThreshold: 0.01})
 
 	host := func(nodeID string) string { h, _, _ := net.SplitHostPort(nodeID); return h }
-	count := map[string]int{"10.0.0.1": 14}
+	count := map[string]int{"10.0.0.1": erasure_coding.TotalShardsCount}
 	for _, m := range moves {
 		if m.VolumeID != 100 {
 			continue
@@ -95,19 +103,21 @@ func TestBuildBalancerTopologyGroupsByHost(t *testing.T) {
 			count[host(m.TargetNode)]++
 		}
 	}
-	if count["10.0.0.1"] > 4 {
-		t.Errorf("machine 10.0.0.1 holds %d shards of the volume after balancing, want <=4 (host grouping not applied)", count["10.0.0.1"])
+	if count["10.0.0.1"] > erasure_coding.ParityShardsCount {
+		t.Errorf("machine 10.0.0.1 holds %d shards of the volume after balancing, want <=%d (host grouping not applied)", count["10.0.0.1"], erasure_coding.ParityShardsCount)
 	}
 }
 
-// TestBuildBalancerTopologyCarriesEncodeIdentity: node2 keeps shards 0 and 8
-// from an earlier encode run and has more free slots. The dedup must still keep
-// node1's copies, which come from the run that holds the whole shard set.
+// TestBuildBalancerTopologyCarriesEncodeIdentity: node2 keeps shards 0 and the
+// last parity shard from an earlier encode run and has more free slots. The
+// dedup must still keep node1's copies, which come from the run that holds the
+// whole shard set.
 func TestBuildBalancerTopologyCarriesEncodeIdentity(t *testing.T) {
 	topoInfo := ecTopo("col1")
 	topoInfo.DataCenterInfos[0].RackInfos[0].DataNodeInfos[0].DiskInfos[""].EcShardInfos[0].EncodeTsNs = 200
+	staleBits := uint32(1 | (1 << (erasure_coding.TotalShardsCount - 1)))
 	topoInfo.DataCenterInfos[0].RackInfos[1].DataNodeInfos[0].DiskInfos[""].EcShardInfos = []*master_pb.VolumeEcShardInformationMessage{
-		{Id: 100, FileCount: 1, Collection: "col1", DiskId: 0, EcIndexBits: 0x0101, EncodeTsNs: 100},
+		{Id: 100, FileCount: 1, Collection: "col1", DiskId: 0, EcIndexBits: staleBits, EncodeTsNs: 100},
 	}
 	topo, _, _ := buildBalancerTopology(topoInfo, NewDefaultConfig(), nil)
 	dedup := 0
@@ -240,7 +250,7 @@ func TestDetectionKeepsGlobalMovesUnderTheCap(t *testing.T) {
 		DataCenterInfos: []*master_pb.DataCenterInfo{{
 			Id: "dc1",
 			RackInfos: []*master_pb.RackInfo{{Id: "rack1", DataNodeInfos: []*master_pb.DataNodeInfo{
-				{Id: "10.0.0.1:8080", DiskInfos: disk(&master_pb.VolumeEcShardInformationMessage{Id: 100, FileCount: 1, Collection: "col1", EcIndexBits: 0x3FFF})},
+				{Id: "10.0.0.1:8080", DiskInfos: disk(&master_pb.VolumeEcShardInformationMessage{Id: 100, FileCount: 1, Collection: "col1", EcIndexBits: ((1<<erasure_coding.TotalShardsCount)-1)})},
 				{Id: "10.0.0.2:8080", DiskInfos: disk(loaded...)},
 				{Id: "10.0.0.3:8080", DiskInfos: disk()},
 				{Id: "10.0.0.4:8080", DiskInfos: disk()},

@@ -274,7 +274,7 @@ func TestEnsureCleanEcStartClearsHolderOutsidePlanViaMaster(t *testing.T) {
 	defer cancel()
 	_, err := holderClient.VolumeEcShardsGenerate(ctx, &volume_server_pb.VolumeEcShardsGenerateRequest{VolumeId: volumeID, Collection: collection})
 	require.NoError(t, err)
-	_, err = holderClient.VolumeEcShardsMount(ctx, &volume_server_pb.VolumeEcShardsMountRequest{VolumeId: volumeID, Collection: collection, ShardIds: []uint32{0, 8}})
+	_, err = holderClient.VolumeEcShardsMount(ctx, &volume_server_pb.VolumeEcShardsMountRequest{VolumeId: volumeID, Collection: collection, ShardIds: []uint32{0, uint32(erasure_coding.TotalShardsCount - 1)}})
 	require.NoError(t, err)
 
 	holder := pb.ServerAddress(serverAddress(1))

@@ -49,43 +49,26 @@ func (ce *CommandEnv) ecEnv() *ec.Env {
 	}
 }
 
-// Overridable functions for testing.
-var getDefaultReplicaPlacement = _getDefaultReplicaPlacement
-
-func _getDefaultReplicaPlacement(commandEnv *CommandEnv) (*super_block.ReplicaPlacement, error) {
-	var resp *master_pb.GetMasterConfigurationResponse
-	var err error
-
-	err = commandEnv.MasterClient.WithClient(context.Background(), false, func(client master_pb.SeaweedClient) error {
-		resp, err = client.GetMasterConfiguration(context.Background(), &master_pb.GetMasterConfigurationRequest{})
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return super_block.NewReplicaPlacementFromString(resp.DefaultReplication)
-}
-
 func parseReplicaPlacementArg(commandEnv *CommandEnv, replicaStr string) (*super_block.ReplicaPlacement, error) {
-	var rp *super_block.ReplicaPlacement
-	var err error
-
-	if replicaStr != "" {
-		rp, err = super_block.NewReplicaPlacementFromString(replicaStr)
-		if err != nil {
-			return rp, err
+	// Empty means one copy of each shard / even spread. Do not inherit the
+	// master's volume defaultReplication — that is a volume-replica count, not
+	// an EC packing constraint, and inheriting it blocks source deletion.
+	_ = commandEnv
+	rp := super_block.ResolveEcShardReplicaPlacement(replicaStr)
+	if replicaStr != "" && rp == nil {
+		// Invalid or zero-replication explicit values: surface parse errors for
+		// non-empty non-zero specs that NewReplicaPlacementFromString rejects.
+		if _, err := super_block.NewReplicaPlacementFromString(replicaStr); err != nil {
+			return nil, err
 		}
+		glog.V(1).Infof("using no EC shard replica placement constraint (spec %q is zero-replication)\n", replicaStr)
+		return nil, nil
+	}
+	if rp != nil {
 		glog.V(1).Infof("using replica placement %q for EC volumes\n", rp.String())
 	} else {
-		// No replica placement argument provided, resolve from master default settings.
-		rp, err = getDefaultReplicaPlacement(commandEnv)
-		if err != nil {
-			return rp, err
-		}
-		glog.V(1).Infof("using master default replica placement %q for EC volumes\n", rp.String())
+		glog.V(1).Infof("using no EC shard replica placement constraint (one copy of each shard)\n")
 	}
-
 	return rp, nil
 }
 

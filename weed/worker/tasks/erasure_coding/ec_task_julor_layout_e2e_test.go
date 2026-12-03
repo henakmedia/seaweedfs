@@ -69,7 +69,7 @@ func TestEcEncodeJulorLayoutRefuses(t *testing.T) {
 		VolumeId: volumeID, Collection: collection,
 	})
 	require.NoError(t, err)
-	staleShards := []uint32{11, 12, 13}
+	staleShards := []uint32{uint32(erasure_coding.TotalShardsCount - 2), uint32(erasure_coding.TotalShardsCount - 1)}
 	_, err = clients[srcServer].VolumeEcShardsMount(ctx, &volume_server_pb.VolumeEcShardsMountRequest{
 		VolumeId: volumeID, Collection: collection, ShardIds: staleShards,
 	})
@@ -78,16 +78,15 @@ func TestEcEncodeJulorLayoutRefuses(t *testing.T) {
 	// S1: a 0-byte stub replica of the same volume (interrupted-encode leftover).
 	framework.AllocateVolume(t, clients[stubServer], volumeID, collection)
 
-	// Plan: 14 shards spread across all three servers and both disks. The source
-	// server (S0) receives shards too, so its regular volume coexists with EC on
-	// the same disk before deletion.
+	// Plan: default shard set spread across all three servers and both disks.
+	// The source server (S0) receives shards too, so its regular volume coexists
+	// with EC on the same disk before deletion.
 	targets := []*worker_pb.TaskTarget{
-		{Node: addr(0), DiskId: 0, ShardIds: shardRange(0, 3)},   // S0 d0: 0,1,2
-		{Node: addr(0), DiskId: 1, ShardIds: shardRange(3, 5)},   // S0 d1: 3,4
-		{Node: addr(1), DiskId: 0, ShardIds: shardRange(5, 8)},   // S1 d0: 5,6,7
-		{Node: addr(1), DiskId: 1, ShardIds: shardRange(8, 10)},  // S1 d1: 8,9
-		{Node: addr(2), DiskId: 0, ShardIds: shardRange(10, 12)}, // S2 d0: 10,11
-		{Node: addr(2), DiskId: 1, ShardIds: shardRange(12, 14)}, // S2 d1: 12,13
+		{Node: addr(0), DiskId: 0, ShardIds: shardRange(0, 2)}, // S0 d0: 0,1
+		{Node: addr(0), DiskId: 1, ShardIds: shardRange(2, 3)}, // S0 d1: 2
+		{Node: addr(1), DiskId: 0, ShardIds: shardRange(3, 4)}, // S1 d0: 3
+		{Node: addr(1), DiskId: 1, ShardIds: shardRange(4, 5)}, // S1 d1: 4
+		{Node: addr(2), DiskId: 0, ShardIds: shardRange(5, 6)}, // S2 d0: 5
 	}
 
 	task := NewErasureCodingTask("ec-julor", addr(srcServer), volumeID, collection, dialOption)

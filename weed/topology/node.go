@@ -15,6 +15,7 @@ import (
 	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/storage/needle"
 	"github.com/seaweedfs/seaweedfs/weed/storage/types"
+	"github.com/seaweedfs/seaweedfs/weed/topology/balancer"
 )
 
 type NodeId string
@@ -349,6 +350,13 @@ func (n *NodeImpl) AvailableSpaceFor(option *VolumeGrowOption) int64 {
 	}
 	t := n.diskUsages.getDisk(option.DiskType)
 	if t == nil {
+		return 0
+	}
+	// Physically full disks must not accept new volumes even when maxVolumeCount
+	// still shows free slots (the postmortem failure mode on a 99% full fleet).
+	totalBytes := atomic.LoadInt64(&t.diskTotalBytes)
+	freeBytes := atomic.LoadInt64(&t.diskFreeBytes)
+	if totalBytes > 0 && balancer.DiskTooFullAfter(uint64(totalBytes), uint64(max(0, freeBytes)), 0, balancer.DefaultMaxDiskUsagePercent) {
 		return 0
 	}
 	freeVolumeSlotCount := atomic.LoadInt64(&t.maxVolumeCount) + atomic.LoadInt64(&t.remoteVolumeCount) - atomic.LoadInt64(&t.volumeCount)

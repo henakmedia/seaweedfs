@@ -333,7 +333,7 @@ func TestReadEcShardNeedleAnswersDeletedWhenRecoveryFallsShort(t *testing.T) {
 
 	// Too few local shards to reconstruct, and none for the shard the needle's
 	// first interval lands on, so that interval has to recover from peers.
-	for shardId := 1; shardId <= 5; shardId++ {
+	for shardId := 1; shardId < erasure_coding.DataShardsCount; shardId++ {
 		if err := store.MountEcShards("", vid, erasure_coding.ShardId(shardId), ""); err != nil {
 			t.Fatalf("mount shard %d: %v", shardId, err)
 		}

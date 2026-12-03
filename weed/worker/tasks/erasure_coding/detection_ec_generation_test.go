@@ -6,6 +6,7 @@ import (
 
 	"github.com/seaweedfs/seaweedfs/weed/admin/topology"
 	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
+	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,35 +59,60 @@ func buildEcTopology(t *testing.T, vid uint32, collection string, sets []ecShard
 // largest single generation's shard count, not the cross-run union.
 func TestCountExistingEcShards_DoesNotUnionAcrossGenerations(t *testing.T) {
 	const vid = uint32(42)
-
-	// run A holds shards 0-6 (7 shards, encode_ts 1); run B holds shards 7-13
-	// (7 shards, encode_ts 2). The union would be all 14; the per-generation max
-	// is 7, so the orphan-source delete trigger (>= 14) must not fire.
+	half := erasure_coding.TotalShardsCount / 2
+	a := make([]int, 0, half)
+	b := make([]int, 0, erasure_coding.TotalShardsCount-half)
+	for i := 0; i < half; i++ {
+		a = append(a, i)
+	}
+	for i := half; i < erasure_coding.TotalShardsCount; i++ {
+		b = append(b, i)
+	}
+	// Union would be TotalShardsCount; per-generation max is half, so the
+	// orphan-source delete trigger (>= TotalShardsCount) must not fire.
 	at := buildEcTopology(t, vid, "", []ecShardSet{
-		{bits: ecBits(0, 1, 2, 3, 4, 5, 6), encodeTsNs: 1},
-		{bits: ecBits(7, 8, 9, 10, 11, 12, 13), encodeTsNs: 2},
+		{bits: ecBits(a...), encodeTsNs: 1},
+		{bits: ecBits(b...), encodeTsNs: 2},
 	})
-	require.Equal(t, 7, countExistingEcShardsForVolume(at, vid, ""))
+	require.Equal(t, half, countExistingEcShardsForVolume(at, vid, ""))
 }
 
 // A single complete generation still counts as complete, so genuine stuck-source
 // cleanup keeps working.
 func TestCountExistingEcShards_SingleCompleteGeneration(t *testing.T) {
 	const vid = uint32(43)
+	half := erasure_coding.TotalShardsCount / 2
+	a := make([]int, 0, half)
+	b := make([]int, 0, erasure_coding.TotalShardsCount-half)
+	for i := 0; i < half; i++ {
+		a = append(a, i)
+	}
+	for i := half; i < erasure_coding.TotalShardsCount; i++ {
+		b = append(b, i)
+	}
 	at := buildEcTopology(t, vid, "", []ecShardSet{
-		{bits: ecBits(0, 1, 2, 3, 4, 5, 6), encodeTsNs: 5},
-		{bits: ecBits(7, 8, 9, 10, 11, 12, 13), encodeTsNs: 5},
+		{bits: ecBits(a...), encodeTsNs: 5},
+		{bits: ecBits(b...), encodeTsNs: 5},
 	})
-	require.Equal(t, 14, countExistingEcShardsForVolume(at, vid, ""))
+	require.Equal(t, erasure_coding.TotalShardsCount, countExistingEcShardsForVolume(at, vid, ""))
 }
 
 // Shards from pre-upgrade servers report encode_ts_ns==0; a complete 0-generation
 // set is still recognized as complete (its own bucket).
 func TestCountExistingEcShards_PreUpgradeZeroGeneration(t *testing.T) {
 	const vid = uint32(44)
+	half := erasure_coding.TotalShardsCount / 2
+	a := make([]int, 0, half)
+	b := make([]int, 0, erasure_coding.TotalShardsCount-half)
+	for i := 0; i < half; i++ {
+		a = append(a, i)
+	}
+	for i := half; i < erasure_coding.TotalShardsCount; i++ {
+		b = append(b, i)
+	}
 	at := buildEcTopology(t, vid, "", []ecShardSet{
-		{bits: ecBits(0, 1, 2, 3, 4, 5, 6), encodeTsNs: 0},
-		{bits: ecBits(7, 8, 9, 10, 11, 12, 13), encodeTsNs: 0},
+		{bits: ecBits(a...), encodeTsNs: 0},
+		{bits: ecBits(b...), encodeTsNs: 0},
 	})
-	require.Equal(t, 14, countExistingEcShardsForVolume(at, vid, ""))
+	require.Equal(t, erasure_coding.TotalShardsCount, countExistingEcShardsForVolume(at, vid, ""))
 }

@@ -21,6 +21,11 @@ import (
 // mounts every shard on the store.
 func encodeAndMountEcVolume(t *testing.T, store *Store, vid needle.VolumeId, needles []*needle.Needle) *erasure_coding.EcVolume {
 	t.Helper()
+	return encodeAndMountEcVolumeWithContext(t, store, vid, needles, erasure_coding.NewDefaultECContext("", vid))
+}
+
+func encodeAndMountEcVolumeWithContext(t *testing.T, store *Store, vid needle.VolumeId, needles []*needle.Needle, ecCtx *erasure_coding.ECContext) *erasure_coding.EcVolume {
+	t.Helper()
 	dir := store.Locations[0].Directory
 
 	v, err := NewVolume(dir, dir, "", vid, NeedleMapInMemory, &super_block.ReplicaPlacement{}, &needle.TTL{}, 0, needle.GetCurrentVersion(), 0, 0)
@@ -39,7 +44,6 @@ func encodeAndMountEcVolume(t *testing.T, store *Store, vid needle.VolumeId, nee
 	if err != nil {
 		t.Fatalf("stat .dat: %v", err)
 	}
-	ecCtx := erasure_coding.NewDefaultECContext("", vid)
 	if _, err := erasure_coding.WriteEcFiles(baseFileName, ecCtx); err != nil {
 		t.Fatalf("write ec files: %v", err)
 	}
@@ -66,7 +70,7 @@ func encodeAndMountEcVolume(t *testing.T, store *Store, vid needle.VolumeId, nee
 		}
 	}
 
-	for shardId := 0; shardId < erasure_coding.TotalShardsCount; shardId++ {
+	for shardId := 0; shardId < ecCtx.Total(); shardId++ {
 		if err := store.MountEcShards("", vid, erasure_coding.ShardId(shardId), ""); err != nil {
 			t.Fatalf("mount shard %d: %v", shardId, err)
 		}
@@ -82,7 +86,7 @@ func encodeAndMountEcVolume(t *testing.T, store *Store, vid needle.VolumeId, nee
 	// Every shard is local, so seed the location cache to keep the read off the
 	// master this test does not have.
 	ecVolume.ShardLocationsLock.Lock()
-	for shardId := 0; shardId < erasure_coding.TotalShardsCount; shardId++ {
+	for shardId := 0; shardId < ecCtx.Total(); shardId++ {
 		ecVolume.ShardLocations[erasure_coding.ShardId(shardId)] = []pb.ServerAddress{"localhost:8080"}
 	}
 	ecVolume.ShardLocationsRefreshTime = time.Now()
@@ -286,9 +290,9 @@ func TestReadEcShardNeedleHealsWhenRebuildInputAlsoRotted(t *testing.T) {
 // rotParityManyShards stores a one-interval needle and corrupts its range on
 // its own shard and on the lowest-numbered survivors, as many as parity, so
 // every cheap decode reads at least two corrupt inputs.
-func rotParityManyShards(t *testing.T, store *Store, vid needle.VolumeId) *needle.Needle {
+func rotParityManyShards(t *testing.T, store *Store, vid needle.VolumeId, ecCtx *erasure_coding.ECContext) *needle.Needle {
 	n := randomNeedleOfSize(99, 1024)
-	ecVolume := encodeAndMountEcVolume(t, store, vid, []*needle.Needle{n})
+	ecVolume := encodeAndMountEcVolumeWithContext(t, store, vid, []*needle.Needle{n}, ecCtx)
 
 	_, _, intervals, err := ecVolume.LocateEcShardNeedle(n.Id, ecVolume.Version)
 	if err != nil {
@@ -360,7 +364,7 @@ func readEcNeedleBack(t *testing.T, store *Store, vid needle.VolumeId, n *needle
 func TestReadEcShardNeedleHealsWhenParityManyShardsRotted(t *testing.T) {
 	store := newTestStore(t, 1)
 	const vid = needle.VolumeId(13)
-	n := rotParityManyShards(t, store, vid)
+	n := rotParityManyShards(t, store, vid, erasure_coding.NewDefaultECContext("", vid))
 	if err := readEcNeedleBack(t, store, vid, n); err != nil {
 		t.Fatalf("read should reconstruct within parity: %v", err)
 	}
@@ -399,8 +403,11 @@ func TestReadEcShardNeedleCorruptSetSearchPastBudget(t *testing.T) {
 		t.Fatalf("one corrupt shard should reconstruct past the budget: %v", err)
 	}
 
-	n := rotParityManyShards(t, store, 15)
-	if err := readEcNeedleBack(t, store, 15, n); err == nil {
+	// The one-input retry can recover both corrupt shards at 4+2. Use
+	// four parity shards to exercise the larger corrupt-set search.
+	const searchVid = needle.VolumeId(15)
+	n := rotParityManyShards(t, store, searchVid, &erasure_coding.ECContext{DataShards: 10, ParityShards: 4})
+	if err := readEcNeedleBack(t, store, searchVid, n); err == nil {
 		t.Fatalf("parity-many corrupt shards should need the search, which the budget rules out")
 	}
 }

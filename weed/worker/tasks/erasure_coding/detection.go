@@ -4,18 +4,16 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/seaweedfs/seaweedfs/weed/admin/topology"
 	"github.com/seaweedfs/seaweedfs/weed/ec"
 	"github.com/seaweedfs/seaweedfs/weed/glog"
-	"github.com/seaweedfs/seaweedfs/weed/operation"
 	"github.com/seaweedfs/seaweedfs/weed/pb"
-	"github.com/seaweedfs/seaweedfs/weed/pb/volume_server_pb"
 	"github.com/seaweedfs/seaweedfs/weed/pb/worker_pb"
 	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding"
 	"github.com/seaweedfs/seaweedfs/weed/storage/erasure_coding/ecbalancer"
+	"github.com/seaweedfs/seaweedfs/weed/storage/needle"
 	"github.com/seaweedfs/seaweedfs/weed/storage/super_block"
 	"github.com/seaweedfs/seaweedfs/weed/util/wildcard"
 	"github.com/seaweedfs/seaweedfs/weed/worker/tasks/base"
@@ -57,10 +55,11 @@ func Detection(ctx context.Context, metrics []*types.VolumeHealthMetrics, cluste
 	skippedTooFewNodes := 0
 	consecutivePlanningFailures := 0
 
-	// EC shard replica placement: explicit config wins, else the master default.
+	// EC shard replica placement: explicit config only. Empty means one copy of
+	// each shard / even spread — do not inherit volume defaultReplication.
 	var replicaPlacement *super_block.ReplicaPlacement
-	if clusterInfo != nil {
-		replicaPlacement = super_block.ResolveReplicaPlacement(ecConfig.ReplicaPlacement, clusterInfo.DefaultReplicaPlacement)
+	if ecConfig != nil {
+		replicaPlacement = super_block.ResolveEcShardReplicaPlacement(ecConfig.ReplicaPlacement)
 	}
 	// EC placement honors only the rack/node digits; the data-center digit can't
 	// express a useful per-DC EC shard cap (it maxes at 2). Warn once per cycle so a
@@ -314,7 +313,7 @@ func Detection(ctx context.Context, metrics []*types.VolumeHealthMetrics, cluste
 						shardIds := append([]uint32(nil), shard.ShardIds...)
 						// Free exactly the shards on this disk. Without an explicit
 						// impact the cleanup falls back to CalculateECShardCleanupImpact,
-						// which credits TotalShardsCount (14) regardless of ratio.
+						// which credits TotalShardsCount regardless of ratio.
 						cleanupImpact := topology.StorageSlotChange{ShardSlots: -int32(len(shardIds))}
 						sources = append(sources, topology.TaskSourceSpec{
 							ServerID:      shard.ServerID,
@@ -697,13 +696,8 @@ func findExistingECShards(activeTopology *topology.ActiveTopology, volumeID uint
 
 // cleanupOrphanSourceReplicas deletes any regular volume replicas still
 // present in the topology for (volumeID, collection) after re-verifying that
-// the full EC shard set is intact. Caller must hold expectedShards equal to
-// the configured totalShards count. Issues VolumeDelete RPC to each replica
-// server's address — that endpoint only touches the regular volume on the
-// targeted server, never EC shards (those live in a separate store path).
-// The cluster-wide `volume.delete` shell command is what would have nuked
-// the EC shards too; the targeted RPC used here is safe by construction.
-// Returns the count of replicas successfully deleted plus any error.
+// the full EC shard set is intact. Shared with shell ec.reclaim via
+// ec.ReclaimOrphanSourceReplicas.
 func cleanupOrphanSourceReplicas(ctx context.Context, clusterInfo *types.ClusterInfo, metric *types.VolumeHealthMetrics, expectedShards int) (int, error) {
 	if clusterInfo == nil || clusterInfo.ActiveTopology == nil {
 		return 0, fmt.Errorf("active topology unavailable")
@@ -711,63 +705,13 @@ func cleanupOrphanSourceReplicas(ctx context.Context, clusterInfo *types.Cluster
 	if clusterInfo.GrpcDialOption == nil {
 		return 0, fmt.Errorf("grpc dial option unavailable")
 	}
-
-	// Re-verify shard completeness right before acting. Defensive: detection
-	// processes many volumes sequentially and the topology snapshot we built
-	// at start-of-detection could have lost shards in between (a volume
-	// server going down between iterations). Refusing to delete the source
-	// when we can no longer prove the shards are complete is the safer
-	// failure mode — the source replica is the only complete copy.
-	actualShards := countExistingEcShardsForVolume(clusterInfo.ActiveTopology, metric.VolumeID, metric.Collection)
-	if actualShards < expectedShards {
-		return 0, fmt.Errorf("EC shard set shrank between detection and cleanup (%d < %d); refusing to delete source replica", actualShards, expectedShards)
-	}
-
 	replicas := findVolumeReplicaLocations(clusterInfo.ActiveTopology, metric.VolumeID, metric.Collection)
-	if len(replicas) == 0 {
-		return 0, nil
-	}
-
-	deleted := 0
-	var deleteErrors []string
+	addrs := make([]pb.ServerAddress, 0, len(replicas))
 	for _, replica := range replicas {
-		serverAddress := replica.ServerID
-		var isReadOnly bool
-		err := operation.WithVolumeServerClient(false, pb.ServerAddress(serverAddress), clusterInfo.GrpcDialOption,
-			func(client volume_server_pb.VolumeServerClient) error {
-				// Re-probe before deleting: only a still-readonly source replica is
-				// safe to remove. One that came back writable may have accepted
-				// writes the EC shards do not contain, so deleting it loses data.
-				status, statusErr := client.VolumeStatus(ctx, &volume_server_pb.VolumeStatusRequest{VolumeId: metric.VolumeID})
-				if statusErr != nil {
-					return statusErr
-				}
-				isReadOnly = status.GetIsReadOnly()
-				if !isReadOnly {
-					return nil
-				}
-				_, deleteErr := client.VolumeDelete(ctx, &volume_server_pb.VolumeDeleteRequest{
-					VolumeId:  metric.VolumeID,
-					OnlyEmpty: false,
-				})
-				return deleteErr
-			})
-		if err != nil {
-			deleteErrors = append(deleteErrors, fmt.Sprintf("server %s: %v", serverAddress, err))
-			continue
-		}
-		if !isReadOnly {
-			glog.Warningf("EC Detection: source replica for volume %d on %s is writable; not deleting (may hold writes the EC shards lack)", metric.VolumeID, serverAddress)
-			continue
-		}
-		deleted++
-		glog.V(1).Infof("EC Detection: deleted orphan regular replica for volume %d on %s", metric.VolumeID, serverAddress)
+		addrs = append(addrs, pb.ServerAddress(replica.ServerID))
 	}
-
-	if len(deleteErrors) > 0 {
-		return deleted, fmt.Errorf("%d of %d replica delete(s) failed: %s", len(deleteErrors), len(replicas), strings.Join(deleteErrors, "; "))
-	}
-	return deleted, nil
+	return ec.ReclaimOrphanSourceReplicas(ctx, clusterInfo.GrpcDialOption, clusterInfo.ActiveTopology.GetTopologyInfo(),
+		needle.VolumeId(metric.VolumeID), metric.Collection, expectedShards, addrs)
 }
 
 // countExistingEcShardsForVolume counts (volumeID, collection) EC shards in the

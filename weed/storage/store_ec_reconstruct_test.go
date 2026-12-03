@@ -98,7 +98,7 @@ func TestReconstructEcShardIntervalRebuildsOnlyTheTarget(t *testing.T) {
 	const lost = erasure_coding.ShardId(0)
 	want := bytes.Clone(shardIntervals[lost])
 	// exactly DataShards left in hand, ParityShards of the data shards missing
-	spare := []erasure_coding.ShardId{4, 6, 8}
+	spare := erasure_coding.AllShardIds()[1:ecCtx.ParityShards]
 	shardIntervals[lost] = nil
 	for _, sid := range spare {
 		shardIntervals[sid] = nil

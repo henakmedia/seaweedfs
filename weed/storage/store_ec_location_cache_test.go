@@ -199,7 +199,7 @@ func TestCachedLookupEcShardLocationsRefusesAReplyWithFewLocatedShards(t *testin
 		t.Fatalf("first lookup: %v", err)
 	}
 
-	master.located.Store(7)
+	master.located.Store(erasure_coding.DataShardsCount - 1)
 	master.partialPort.Store(3)
 	rewindShardLocationsRefresh(ecVolume, 12*time.Second)
 	ecVolume.ShardLocationsLock.Lock()
@@ -207,12 +207,12 @@ func TestCachedLookupEcShardLocationsRefusesAReplyWithFewLocatedShards(t *testin
 	refreshedAt := ecVolume.ShardLocationsRefreshTime
 	ecVolume.ShardLocationsLock.Unlock()
 	if err := store.cachedLookupEcShardLocations(ecVolume); err == nil {
-		t.Error("a reply placing 7 of 14 shards was accepted")
+		t.Error("a reply placing fewer than the data shard count was accepted")
 	}
 	ecVolume.ShardLocationsLock.RLock()
 	cached := len(ecVolume.ShardLocations)
 	named := ecVolume.ShardLocations[0]
-	unnamed := ecVolume.ShardLocations[7]
+	unnamed := ecVolume.ShardLocations[erasure_coding.DataShardsCount-1]
 	refreshed := ecVolume.ShardLocationsRefreshTime
 	ecVolume.ShardLocationsLock.RUnlock()
 	if cached != erasure_coding.TotalShardsCount {
@@ -234,7 +234,7 @@ func TestCachedLookupEcShardLocationsRefusesAReplyWithFewLocatedShards(t *testin
 // that moved while the replies stayed partial.
 func TestCachedLookupEcShardLocationsFillsAColdCacheFromAPartialReply(t *testing.T) {
 	master, masterAddr := startCountingMaster(t)
-	master.located.Store(7)
+	master.located.Store(erasure_coding.DataShardsCount - 1)
 	store := &Store{
 		MasterFn:       func() pb.ServerAddress { return masterAddr },
 		grpcDialOption: grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -244,15 +244,15 @@ func TestCachedLookupEcShardLocationsFillsAColdCacheFromAPartialReply(t *testing
 		ShardLocations: make(map[erasure_coding.ShardId][]pb.ServerAddress),
 	}
 	if err := store.cachedLookupEcShardLocations(ecVolume); err == nil {
-		t.Error("a reply placing 7 of 14 shards was accepted")
+		t.Error("a reply placing fewer than the data shard count was accepted")
 	}
 	ecVolume.ShardLocationsLock.RLock()
 	cached := len(ecVolume.ShardLocations)
 	refreshed := !ecVolume.ShardLocationsRefreshTime.IsZero()
 	stale := ecVolume.ShardLocationsStale
 	ecVolume.ShardLocationsLock.RUnlock()
-	if cached != 7 {
-		t.Errorf("the cold cache holds %d shards after the partial reply, want the 7 it placed", cached)
+	if cached != erasure_coding.DataShardsCount-1 {
+		t.Errorf("the cold cache holds %d shards after the partial reply, want the %d it placed", cached, erasure_coding.DataShardsCount-1)
 	}
 	if refreshed || !stale {
 		t.Errorf("a partial reply must leave the map due a lookup: refreshed=%v stale=%v", refreshed, stale)
@@ -260,7 +260,7 @@ func TestCachedLookupEcShardLocationsFillsAColdCacheFromAPartialReply(t *testing
 
 	master.partialPort.Store(4)
 	if err := store.cachedLookupEcShardLocations(ecVolume); err == nil {
-		t.Error("a second reply placing 7 of 14 shards was accepted")
+		t.Error("a second reply placing fewer than the data shard count was accepted")
 	}
 	if got := master.lookups.Load(); got != 2 {
 		t.Fatalf("asked the master %d times, want 2: a partial reply leaves the map due", got)
